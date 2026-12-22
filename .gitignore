@@ -1,0 +1,66 @@
+# ==============================================================================
+# VNPT AI Hackathon 2026 — Track 2 (Team: conflict rồi | Author: Quang Cường)
+# Strict security & clean-repo ignore rules
+# ==============================================================================
+
+# --- Secrets & Environment Files (NEVER COMMIT) ---
+.env
+.env.*
+!.env.example
+api-keys.json
+*secret*.json
+*.pem
+*.key
+
+# --- Hackathon Artifacts, Jobs & Submission Zips ---
+jobs/
+batch_*.zip
+*.zip
+.track2-env-*.json
+
+# --- Python / Packaging ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# --- Virtual Environments ---
+.venv/
+venv/
+ENV/
+env/
+
+# --- Tooling & Test Caches ---
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+
+# --- IDE & OS Junk (also prevents Harbor dirhash pollution) ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
+*.log

@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "conflict-roi-harness"
+version = "0.1.0"
+description = "Autonomous AI Agent Harness (Harbor 0.27.0) for VNPT AI Hackathon 2026 — Track 2: The Builder"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Proprietary - All Rights Reserved (Quang Cuong / Team conflict roi)" }
+authors = [
+  { name = "Quang Cuong" },
+]
+keywords = ["vnpt-ai-hackathon-2026", "ai-agent", "harness", "harbor", "track2"]
+dependencies = [
+  "harbor==0.27.0",
+  "openai>=1.50.0,<3.0.0",
+  "pillow>=10.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+  "pytest-asyncio>=0.23.0",
+  "ruff>=0.6.0",
+  "mypy>=1.11.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["conflict_roi*"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["conflict_roi", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.mypy]
+python_version = "3.12"
+strict = false
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true

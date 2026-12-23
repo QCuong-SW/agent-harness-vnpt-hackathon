@@ -27,21 +27,21 @@ NGUYÊN TẮC BẮT BUỘC (VI PHẠM SẼ BỊ 0 ĐIỂM):
 
     if mode == TaskMode.HTTP_GUI:
         extra = (
-            "\n\nLƯU Ý CHẾ ĐỘ HTTP DESKTOP GUI (`http://gui.local:8000`, 1280x720):\n"
-            "- Dùng `gui_observe` và `gui_act` để xem màn hình và thao tác trực tiếp trên Chromium.\n"
-            "- Lưới đỏ cách nhau `100px` kèm nhãn X/Y ở viền là tọa độ pixel gốc; dấu tròn đỏ là vị trí click gần nhất.\n"
+            "\n\nLƯU Ý BẮT BUỘC CHẾ ĐỘ HTTP DESKTOP GUI (`http://gui.local:8000`, 1280x720):\n"
+            "- TUYỆT ĐỐI KHÔNG tự viết `run_python`/`run_shell` để gọi `http://gui.local:8000` hay đọc `/app/.gui_token`! Mọi thao tác màn hình BẮT BUỘC dùng đúng 2 công cụ `gui_observe` và `gui_act`. Chỉ dùng `run_python` để tính toán số liệu và ghi `/app/output/answer.json`.\n"
+            "- Lưới đỏ cách `100px` (kèm lưới phụ xanh mờ `50px`) và nhãn X/Y ở viền là tọa độ pixel gốc; dấu tròn chữ thập đỏ là vị trí click vừa thực hiện. Nếu màn hình không đổi sau khi click, hãy nhìn vị trí dấu tròn đỏ so với nút/link mục tiêu để chỉnh chính xác `(x, y)`.\n"
             "- Gộp chuỗi thao tác hợp lý trong 1 lệnh `gui_act` (vd: click ô nhập → `ctrl+a` → `type` văn bản UTF-8) để tiết kiệm bước.\n"
-            "- Cuộn (`scroll` xuống) để kiểm tra hết bảng danh sách trước khi chốt, KHÔNG bỏ sót dòng phía dưới.\n"
+            "- Cuộn (`scroll` xuống) kiểm tra hết bảng danh sách trước khi chốt, KHÔNG bỏ sót dòng phía dưới.\n"
             "- Với nút không hoàn tác được (Duyệt, Từ chối, Đóng yêu cầu, Gửi thư), kiểm tra kỹ quy chế/chứng từ trước khi bấm và xem ảnh xác nhận sau khi bấm.\n"
             "- Giữ nguyên dấu tiếng Việt UTF-8 theo đúng nhãn đề bài (tuyệt đối không bỏ dấu thành ASCII)."
         )
     elif mode == TaskMode.X11_GUI:
         extra = (
-            "\n\nLƯU Ý CHẾ ĐỘ X11 GUI (`DISPLAY=:99`, 1280x800):\n"
-            "- Dùng `gui_observe` và `gui_act` để làm việc trực tiếp với phần mềm trên màn hình ảo (dữ liệu không có trên ổ đĩa).\n"
-            "- Dùng lưới tọa độ `100px` để click chính xác; dùng `gui_observe(crop=[...], show_grid=false)` khi cần phóng to đọc số nhỏ trên chứng từ.\n"
-            "- Cuộn/chuyển hết các trang chứng từ hoặc tab liên quan trước khi ra quyết định; kiểm tra ảnh xác nhận sau khi bấm Duyệt/Từ chối/Lưu đáp án.\n"
-            "- Với thao tác tính toán số tiền/thuế từ số liệu đọc được trên màn hình, dùng `run_python` tính chính xác rồi mới điền vào form."
+            "\n\nLƯU Ý BẮT BUỘC CHẾ ĐỘ X11 GUI (`DISPLAY=:99`, 1280x800):\n"
+            "- TUYỆT ĐỐI KHÔNG tự chạy `xdotool` hay `import` qua `run_shell`/`run_python`! Mọi thao tác màn hình BẮT BUỘC dùng đúng 2 công cụ `gui_observe` và `gui_act`. Chỉ dùng `run_python` để tính toán chính xác và ghi `/app/output/` (nếu đề yêu cầu).\n"
+            "- Dùng lưới chính đỏ `100px` + lưới phụ xanh `50px` và dấu tròn đỏ để click chính xác vào ô nhập/nút; nếu gõ chữ không hiện vào ô, nhìn vị trí dấu tròn đỏ để click lại đúng giữa khung ô nhập.\n"
+            "- Dùng `gui_observe(crop=[...], show_grid=false)` khi cần phóng to đọc số nhỏ trên chứng từ.\n"
+            "- Cuộn/chuyển hết các trang chứng từ hoặc tab liên quan trước khi ra quyết định; kiểm tra ảnh xác nhận sau khi bấm Duyệt/Từ chối/Lưu đáp án."
         )
     else:
         extra = ""

@@ -49,10 +49,12 @@ def test_deterministic_helpers(tmp_path: Path) -> None:
 class _FakeRouter:
     def __init__(self) -> None:
         self.tiers_used: list[ModelTier] = []
+        self.efforts_used: list[str | None] = []
         self.step = 0
 
     async def complete(self, *, tier: ModelTier, messages: list[dict[str, Any]], **kwargs: Any) -> LLMResult:
         self.tiers_used.append(tier)
+        self.efforts_used.append(kwargs.get("reasoning_effort"))
         self.step += 1
         if self.step in (1, 2):
             call = {
@@ -111,5 +113,6 @@ async def test_loop_detector_escalates_to_pro(tmp_path: Path) -> None:
         recon=ReconReport(mode=TaskMode.HTTP_GUI),
         context=AgentContext(),
     )
-    # GUI mode: Step 1 = SWIFT, Step 2 = SWIFT (repeats same call -> triggers loop!), Step 3 = PRO (escalated!)
-    assert router.tiers_used == [ModelTier.SWIFT, ModelTier.SWIFT, ModelTier.PRO]
+    # Default routing uses PRO (low -> low -> medium on loop escalation)
+    assert router.tiers_used == [ModelTier.PRO, ModelTier.PRO, ModelTier.PRO]
+    assert router.efforts_used == ["low", "low", "medium"]

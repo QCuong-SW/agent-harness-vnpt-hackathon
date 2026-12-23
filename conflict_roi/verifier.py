@@ -47,15 +47,43 @@ if out_dir.is_dir():
         rel = p.relative_to(out_dir).as_posix()
         info = {"path": f"/app/output/{rel}", "rel": rel, "size": p.stat().st_size, "valid": True, "error": ""}
         ext = p.suffix.lower()
+        if rel.endswith((".tmp", ".bak", ".part", "~", ".swp")):
+            info["valid"] = False
+            info["error"] = "Tệp tạm chưa dọn dẹp trong /app/output/"
+            outputs.append(info)
+            continue
         try:
             if ext == ".json":
-                json.loads(p.read_text(encoding="utf-8"))
+                raw_bytes = p.read_bytes()
+                if raw_bytes.startswith(b"\xef\xbb\xbf"):
+                    info["valid"] = False
+                    info["error"] = "JSON chứa UTF-8 BOM (phải ghi UTF-8 chuẩn không BOM)"
+                else:
+                    def _no_nan(val: str) -> None:
+                        raise ValueError(f"JSON chứa hằng số không hợp lệ `{val}` (NaN/Infinity)")
+                    json.loads(raw_bytes.decode("utf-8"), parse_constant=_no_nan)
             elif ext == ".csv":
                 with p.open("r", encoding="utf-8-sig", newline="") as f:
                     rows = list(csv.reader(f))
                 if not rows:
                     info["valid"] = False
                     info["error"] = "CSV rỗng (thiếu dòng tiêu đề)"
+                else:
+                    header = rows[0]
+                    if any(h != h.strip() or not h.strip() for h in header):
+                        info["valid"] = False
+                        info["error"] = f"Tiêu đề cột CSV bị rỗng hoặc thừa khoảng trắng: {header}"
+                    else:
+                        ncols = len(header)
+                        for r_idx, row in enumerate(rows[1:], start=2):
+                            if len(row) != ncols:
+                                info["valid"] = False
+                                info["error"] = f"Dòng {r_idx} có {len(row)} cột, lệch so với header ({ncols} cột)"
+                                break
+                            if any(c.strip() in ("None", "nan", "NaN") for c in row):
+                                info["valid"] = False
+                                info["error"] = f"Dòng {r_idx} chứa chuỗi lỗi 'None'/'NaN' chưa làm sạch"
+                                break
             elif ext == ".xlsx":
                 try:
                     import openpyxl
@@ -125,7 +153,10 @@ def evaluate_verification_snapshot(
         )
 
     for item in outputs:
-        if not item.get("valid", True):
+        rel_name = str(item.get("rel") or item.get("path") or "")
+        if rel_name.endswith((".tmp", ".bak", ".part", "~", ".swp")):
+            issues.append(f"Xóa tệp tạm bỏ quên trong `/app/output/`: `{item.get('path')}`.")
+        elif not item.get("valid", True):
             issues.append(f"Tệp `{item.get('path')}` bị lỗi định dạng: {item.get('error')}")
         elif int(item.get("size") or 0) == 0:
             issues.append(f"Tệp `{item.get('path')}` đang rỗng (0 bytes).")

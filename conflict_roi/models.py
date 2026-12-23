@@ -43,6 +43,7 @@ class ReconReport:
     has_x11_display: bool = False
     workdir: str = "/app"
     files: list[FileSummary] = field(default_factory=list)
+    internal_hosts: list[str] = field(default_factory=list)
     installed_tools: dict[str, bool] = field(default_factory=dict)
     baseline_hashes: dict[str, str] = field(default_factory=dict)
     raw_error: str | None = None
@@ -56,6 +57,8 @@ class ReconReport:
             f"- Token GUI `/app/.gui_token` (`http://gui.local:8000`): {'CÓ' if self.has_gui_token else 'KHÔNG'}",
             f"- X11 Display (`DISPLAY=:99`): {'CÓ' if self.has_x11_display else 'KHÔNG'}",
         ]
+        if self.internal_hosts:
+            lines.append(f"- Dịch vụ nội bộ trong `/etc/hosts`: {', '.join(self.internal_hosts)}")
         available = sorted(k for k, ok in self.installed_tools.items() if ok)
         if available:
             lines.append(f"- Công cụ/thư viện sẵn có: {', '.join(available)}")

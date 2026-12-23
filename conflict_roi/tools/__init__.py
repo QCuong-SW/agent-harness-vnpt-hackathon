@@ -208,6 +208,46 @@ def register_document_and_vision_tools(
         },
         handler=vision_tools.inspect_image,
     )
+    registry.register(
+        name="inspect_images_batch",
+        description=(
+            "Soi song song nhiều tệp ảnh chứng từ/hóa đơn/trang tài liệu (tối đa 16 ảnh/lần) "
+            "bằng Vision sub-agent tách biệt ngữ cảnh — NHANH GẤP 4 LẦN so với gọi lẻ `inspect_image` từng ảnh. "
+            "LUÔN ƯU TIÊN DÙNG khi cần đọc từ 2 tệp ảnh trở lên."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "Đường dẫn tuyệt đối tới tệp ảnh."},
+                            "question": {"type": "string", "description": "Câu hỏi riêng cho ảnh này (tùy chọn)."},
+                            "crop": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                                "description": "Vùng cắt [x1, y1, x2, y2] (tùy chọn).",
+                            },
+                        },
+                        "required": ["path"],
+                    },
+                    "description": "Danh sách các ảnh cần đọc song song.",
+                },
+                "question": {
+                    "type": "string",
+                    "description": "Yêu cầu trích xuất chung áp dụng cho mọi ảnh không khai báo `question` riêng.",
+                },
+                "high_precision": {
+                    "type": "boolean",
+                    "description": "Đặt true với chữ viết tay, số nhỏ hoặc cần soi kỹ con dấu đỏ/chữ ký bằng V Pro.",
+                },
+            },
+            "required": ["items"],
+        },
+        handler=vision_tools.inspect_images_batch,
+    )
 
 
 def register_gui_tools(registry: ToolRegistry, gui_tools: Any) -> None:

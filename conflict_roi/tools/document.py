@@ -8,6 +8,7 @@ visual elements (red stamps, handwritten signatures, ✓/✗ marks) are requeste
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -21,7 +22,7 @@ from conflict_roi.tools.vision import VisionTools
 
 logger = logging.getLogger(__name__)
 
-_MAX_VISION_PAGES = 6
+_MAX_VISION_PAGES = 8
 
 _PDF_EXTRACT_SCRIPT = r"""
 import json, shutil, subprocess, sys
@@ -210,6 +211,7 @@ class DocumentTools:
         total_pages = int(data.get("total_pages") or len(extracted_pages))
         total_chars = sum(len(str(p.get("text") or "").strip()) for p in extracted_pages)
 
+        has_digital_text = total_chars >= 80
         needs_vision = use_vision or (total_pages > 0 and total_chars < 30)
         if not needs_vision:
             formatted = [f"[PDF: {path} | {total_pages} trang | engine={data.get('engine')}]"]
@@ -222,10 +224,17 @@ class DocumentTools:
                 metadata={"total_pages": total_pages, "mode": "text"},
             )
 
-        # Render pages to PNG and inspect via isolated Vision sub-calls
-        selected_nums = [int(p["page"]) for p in extracted_pages][:_MAX_VISION_PAGES]
-        if not selected_nums:
-            selected_nums = list(range(1, min(total_pages, _MAX_VISION_PAGES) + 1))
+        # Select pages for Vision rendering:
+        # - In hybrid mode (digital text already extracted + use_vision=True) with 'all' on long PDFs,
+        #   prioritize first 2 + last 2 pages where headers, stamps, and signatures reside.
+        all_requested_nums = [int(p["page"]) for p in extracted_pages]
+        if not all_requested_nums:
+            all_requested_nums = list(range(1, total_pages + 1))
+
+        if has_digital_text and use_vision and (pages or "all").strip().lower() in ("", "all", "*") and len(all_requested_nums) > 4:
+            selected_nums = sorted(set(all_requested_nums[:2] + all_requested_nums[-2:]))
+        else:
+            selected_nums = all_requested_nums[:_MAX_VISION_PAGES]
 
         render_data = await self._run_inline_script(
             _PDF_RENDER_SCRIPT,
@@ -233,6 +242,18 @@ class DocumentTools:
             timeout_sec=90,
         )
         if not render_data.get("ok") or not render_data.get("rendered"):
+            if has_digital_text:
+                formatted = [
+                    f"[PDF (chỉ văn bản số, không render được ảnh): {path} | {total_pages} trang | engine={data.get('engine')}]"
+                ]
+                for p in extracted_pages:
+                    formatted.append(f"--- Trang {p['page']} ---\n{p.get('text') or '(trống)'}")
+                return ToolResult(
+                    tool_name="read_pdf",
+                    ok=True,
+                    output=truncate_output("\n".join(formatted), self.max_output_chars),
+                    metadata={"total_pages": total_pages, "mode": "text_fallback"},
+                )
             return ToolResult(
                 tool_name="read_pdf",
                 ok=False,
@@ -242,32 +263,55 @@ class DocumentTools:
                 ),
             )
 
-        vision_q = (
-            question.strip()
-            if question and question.strip()
-            else (
+        if question and question.strip():
+            vision_q = question.strip()
+        elif has_digital_text:
+            vision_q = (
+                "Kiểm tra thị giác trang tài liệu này: xác nhận có con dấu đỏ (tên đơn vị trên dấu), "
+                "chữ ký tay, dấu tích (✓), dấu gạch chéo/gạch ngang hủy bỏ (✗), hoặc chữ viết tay bổ sung nào không."
+            )
+        else:
+            vision_q = (
                 "Trích xuất đầy đủ và chính xác toàn bộ nội dung chữ, bảng biểu, số liệu, "
                 "điều khoản quy chế, con dấu đỏ, chữ ký và dấu ✓/✗ có trên trang tài liệu này."
             )
-        )
 
-        sections = [f"[PDF (Vision): {path} | hiển thị {len(render_data['rendered'])}/{total_pages} trang]"]
-        for item in render_data["rendered"]:
-            v_res = await self.vision_tools.inspect_image(
-                path=item["path"],
-                question=f"Trang {item['page']} của {path}: {vision_q}",
-                high_precision=use_vision,
-            )
-            sections.append(f"--- Trang {item['page']} ---\n{v_res.output}")
-
-        if len(extracted_pages) > _MAX_VISION_PAGES:
+        sections: list[str] = []
+        if has_digital_text:
             sections.append(
-                f"(Còn các trang sau trang {selected_nums[-1]}; gọi lại read_pdf với tham số `pages` nếu cần.)"
+                f"[PDF (Hybrid Text + Vision): {path} | {total_pages} trang | engine={data.get('engine')}]"
+            )
+            for p in extracted_pages:
+                sections.append(f"--- Trang {p['page']} (Văn bản số) ---\n{p.get('text') or '(trống)'}")
+            sections.append("=== KIỂM TRA THỊ GIÁC (CON DẤU / CHỮ KÝ / DẤU TÍCH) ===")
+        else:
+            sections.append(
+                f"[PDF (Vision): {path} | hiển thị {len(render_data['rendered'])}/{total_pages} trang]"
+            )
+
+        sem = asyncio.Semaphore(4)
+
+        async def _inspect_rendered(item: dict[str, Any]) -> tuple[int, str]:
+            async with sem:
+                v_res = await self.vision_tools.inspect_image(
+                    path=item["path"],
+                    question=f"Trang {item['page']} của {path}: {vision_q}",
+                    high_precision=use_vision,
+                )
+                return (int(item["page"]), v_res.output)
+
+        vision_pages = await asyncio.gather(*(_inspect_rendered(it) for it in render_data["rendered"]))
+        for pno, v_out in vision_pages:
+            sections.append(f"--- Trang {pno} (Vision) ---\n{v_out}")
+
+        if len(all_requested_nums) > len(selected_nums):
+            sections.append(
+                f"(Đã soi Vision trên các trang {selected_nums}; truyền `pages='...'` cụ thể nếu cần soi thêm trang khác.)"
             )
 
         return ToolResult(
             tool_name="read_pdf",
             ok=True,
             output=truncate_output("\n".join(sections), self.max_output_chars),
-            metadata={"total_pages": total_pages, "mode": "vision"},
+            metadata={"total_pages": total_pages, "mode": "hybrid" if has_digital_text else "vision"},
         )

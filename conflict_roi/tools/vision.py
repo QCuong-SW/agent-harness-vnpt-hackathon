@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from harbor.environments.base import BaseEnvironment
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from conflict_roi.llm import VNPTLLMRouter
 from conflict_roi.models import ModelTier, ToolResult
@@ -70,6 +70,74 @@ def prepare_image_data_url(
         rgb.save(buf, format="PNG", optimize=True)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         return f"data:image/png;base64,{b64}", (w, h)
+
+
+def draw_coordinate_grid(
+    raw_bytes: bytes,
+    *,
+    step: int = 100,
+    last_click: tuple[int, int] | None = None,
+    crop: list[int] | list[float] | None = None,
+    show_grid: bool = True,
+) -> tuple[str, tuple[int, int]]:
+    """Overlay a labeled 100px coordinate grid (and optional red crosshair) onto a GUI screenshot.
+
+    Coordinates on labels always match the original desktop pixel space so the VLM
+    can read exact `(x, y)` click targets directly off the axes.
+    """
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        base = img.convert("RGBA")
+        orig_w, orig_h = base.size
+
+        if show_grid:
+            overlay = Image.new("RGBA", (orig_w, orig_h), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(overlay)
+            grid_color = (255, 0, 0, 70)
+            label_bg = (0, 0, 0, 175)
+            label_fg = (255, 255, 0, 240)
+
+            for x in range(0, orig_w, step):
+                draw.line([(x, 0), (x, orig_h)], fill=grid_color, width=1)
+                if x > 0:
+                    tag = str(x)
+                    draw.rectangle([(x + 2, 2), (x + 2 + len(tag) * 7 + 4, 15)], fill=label_bg)
+                    draw.text((x + 4, 3), tag, fill=label_fg)
+
+            for y in range(0, orig_h, step):
+                draw.line([(0, y), (orig_w, y)], fill=grid_color, width=1)
+                if y > 0:
+                    tag = str(y)
+                    draw.rectangle([(2, y + 2), (2 + len(tag) * 7 + 4, y + 15)], fill=label_bg)
+                    draw.text((4, y + 3), tag, fill=label_fg)
+
+            if last_click is not None:
+                cx, cy = int(last_click[0]), int(last_click[1])
+                r = 10
+                marker = (255, 30, 30, 230)
+                draw.ellipse([(cx - r, cy - r), (cx + r, cy + r)], outline=marker, width=2)
+                draw.line([(cx - 14, cy), (cx + 14, cy)], fill=marker, width=2)
+                draw.line([(cx, cy - 14), (cx, cy + 14)], fill=marker, width=2)
+
+            base = Image.alpha_composite(base, overlay)
+
+        rgb = base.convert("RGB")
+        if crop and len(crop) == 4:
+            x1, y1, x2, y2 = crop
+            if all(0.0 <= float(v) <= 1.0 for v in (x1, y1, x2, y2)) and float(x2) <= 1.0 and float(y2) <= 1.0:
+                px1, py1 = int(float(x1) * orig_w), int(float(y1) * orig_h)
+                px2, py2 = int(float(x2) * orig_w), int(float(y2) * orig_h)
+            else:
+                px1, py1, px2, py2 = int(x1), int(y1), int(x2), int(y2)
+            px1 = max(0, min(px1, orig_w - 1))
+            py1 = max(0, min(py1, orig_h - 1))
+            px2 = max(px1 + 1, min(px2, orig_w))
+            py2 = max(py1 + 1, min(py2, orig_h))
+            rgb = rgb.crop((px1, py1, px2, py2))
+
+        buf = io.BytesIO()
+        rgb.save(buf, format="PNG", optimize=True)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/png;base64,{b64}", (orig_w, orig_h)
 
 
 class VisionTools:

@@ -208,3 +208,68 @@ def register_document_and_vision_tools(
         },
         handler=vision_tools.inspect_image,
     )
+
+
+def register_gui_tools(registry: ToolRegistry, gui_tools: Any) -> None:
+    """Register Stage 3 GUI tools (gui_observe + gui_act) only on GUI task containers."""
+    registry.register(
+        name="gui_observe",
+        description=(
+            "Chụp ảnh màn hình hiện tại của phần mềm GUI kèm lưới tọa độ 100px (trục X ngang, Y dọc). "
+            "Có thể truyền `crop=[x1, y1, x2, y2]` để phóng to đọc kỹ bảng số, con dấu, chữ ký trên màn hình."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "crop": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "description": "Vùng cắt tùy chọn [x1, y1, x2, y2] theo pixel gốc hoặc tỷ lệ 0..1.",
+                },
+                "show_grid": {
+                    "type": "boolean",
+                    "description": "Hiển thị lưới tọa độ 100px (mặc định true; đặt false khi zoom đọc chữ nhỏ).",
+                },
+            },
+            "required": [],
+        },
+        handler=gui_tools.gui_observe,
+    )
+    registry.register(
+        name="gui_act",
+        description=(
+            "Thực thi một chuỗi 1–6 thao tác GUI liên tiếp rồi tự động chụp lại màn hình mới kèm lưới tọa độ 100px "
+            "(dấu tròn đỏ đánh dấu vị trí click gần nhất). "
+            "Các loại thao tác: "
+            "{'type':'click','x':X,'y':Y}, {'type':'double_click','x':X,'y':Y}, "
+            "{'type':'drag','x1':X1,'y1':Y1,'x2':X2,'y2':Y2}, "
+            "{'type':'type','text':'chuỗi UTF-8 có dấu'}, "
+            "{'type':'key','key':'Return'|'Tab'|'Escape'|'ctrl+a'|'BackSpace'}, "
+            "{'type':'scroll','x':X,'y':Y,'direction':'down'|'up','amount':5}, "
+            "{'type':'wait','seconds':0.5}."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "actions": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Danh sách 1–6 thao tác JSON cần thực hiện tuần tự.",
+                },
+                "take_screenshot": {
+                    "type": "boolean",
+                    "description": "Tự động chụp ảnh màn hình sau chuỗi thao tác (mặc định true).",
+                },
+                "wait_after_sec": {
+                    "type": "number",
+                    "description": "Số giây chờ giao diện cập nhật trước khi chụp ảnh (mặc định 0.6).",
+                },
+                "show_grid": {
+                    "type": "boolean",
+                    "description": "Kẻ lưới tọa độ 100px lên ảnh trả về (mặc định true).",
+                },
+            },
+            "required": ["actions"],
+        },
+        handler=gui_tools.gui_act,
+    )

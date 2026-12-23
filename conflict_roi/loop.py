@@ -10,7 +10,7 @@ from harbor.models.agent.context import AgentContext, ModelUsage
 
 from conflict_roi.config import HarnessConfig
 from conflict_roi.llm import ContextLengthError, TrajectoryRecorder, VNPTLLMRouter
-from conflict_roi.models import ModelTier, ReconReport
+from conflict_roi.models import ModelTier, ReconReport, TaskMode
 from conflict_roi.prompts import build_initial_user_message, build_system_prompt
 from conflict_roi.tools import ToolRegistry
 
@@ -113,8 +113,13 @@ class HarnessOrchestrator:
         consecutive_errors = 0
         deadline_warned = False
         verifier_rounds = 0
+        effective_max_steps = (
+            max(self.config.max_steps, 40)
+            if recon.mode != TaskMode.CLI_WEB
+            else self.config.max_steps
+        )
 
-        for step in range(1, self.config.max_steps + 1):
+        for step in range(1, effective_max_steps + 1):
             elapsed = time.monotonic() - start_time
             remaining = self.config.task_timeout_sec - elapsed
             if remaining <= 25.0:

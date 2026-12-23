@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -12,11 +13,14 @@ from harbor.models.agent.context import AgentContext, ModelUsage
 
 from conflict_roi.config import HarnessConfig
 from conflict_roi.llm import ContextLengthError, TrajectoryRecorder, VNPTLLMRouter
-from conflict_roi.models import ModelTier, ReconReport, TaskMode
+from conflict_roi.models import ModelTier, ReconReport, TaskMode, ToolResult
 from conflict_roi.prompts import build_initial_user_message, build_system_prompt
 from conflict_roi.tools import ToolRegistry
 
 logger = logging.getLogger(__name__)
+
+_PARALLEL_READONLY_TOOLS = frozenset({"read_pdf", "inspect_image", "inspect_images_batch"})
+_MAX_PARALLEL_TOOL_CALLS = 4
 
 
 def _sync_agent_context(
@@ -91,21 +95,71 @@ class HarnessOrchestrator:
         evidence_just_loaded: bool,
         force_pro_audit: bool,
         near_deadline: bool,
+        urgent_flush: bool = False,
     ) -> tuple[ModelTier, bool, str | None]:
         """Choose (tier, thinking, reasoning_effort) for the current turn.
 
-        Data-driven routing (verified on live Harbor runs):
-        - V Pro (low) handles routine CLI/Web & GUI steps with vastly superior
-          tool/pixel precision and far fewer wasted turns than V Swift.
+        Data-driven routing (verified on live Harbor b0001 runs):
+        - V Pro (low) handles routine CLI/Web & GUI steps with superior tool/pixel
+          precision and also handles soft-deadline finalization (`470s..550s`) cleanly.
         - Escalates to V Pro (medium) when synthesizing PDF/image policies,
           recovering from repeated errors, or breaking loops.
-        - Drops to fast V Swift near hard deadline to flush /app/output quickly.
+        - Drops to fast V Swift ONLY in the final `<50s` emergency window.
         """
-        if near_deadline:
+        if urgent_flush:
             return ModelTier.SWIFT, False, None
+        if near_deadline:
+            return ModelTier.PRO, False, "low"
         if force_pro_audit or evidence_just_loaded or consecutive_errors >= 2 or loop_detected:
             return ModelTier.PRO, False, "medium"
         return ModelTier.PRO, False, "low"
+
+    async def _execute_tool_calls(
+        self,
+        tool_calls: list[dict[str, Any]],
+    ) -> list[tuple[str, str, ToolResult]]:
+        """Execute tool calls, running contiguous read-only calls concurrently (Semaphore(4))."""
+        results: list[tuple[str, str, ToolResult]] = []
+        sem = asyncio.Semaphore(_MAX_PARALLEL_TOOL_CALLS)
+        idx = 0
+        n = len(tool_calls)
+
+        while idx < n:
+            call = tool_calls[idx]
+            fn = call.get("function") or {}
+            fn_name = str(fn.get("name") or "")
+
+            if fn_name in _PARALLEL_READONLY_TOOLS:
+                batch: list[tuple[str, str, Any]] = []
+                while idx < n:
+                    c = tool_calls[idx]
+                    cf = c.get("function") or {}
+                    cname = str(cf.get("name") or "")
+                    if cname not in _PARALLEL_READONLY_TOOLS:
+                        break
+                    batch.append((str(c.get("id") or ""), cname, cf.get("arguments", "{}")))
+                    idx += 1
+
+                if len(batch) == 1:
+                    cid, cname, raw_args = batch[0]
+                    res = await self.registry.dispatch(cname, raw_args)
+                    results.append((cid, cname, res))
+                else:
+                    async def _run_one(cid: str, cname: str, raw_args: Any) -> tuple[str, str, ToolResult]:
+                        async with sem:
+                            r = await self.registry.dispatch(cname, raw_args)
+                            return (cid, cname, r)
+
+                    gathered = await asyncio.gather(*(_run_one(cid, cn, ra) for cid, cn, ra in batch))
+                    results.extend(gathered)
+            else:
+                cid = str(call.get("id") or "")
+                raw_args = fn.get("arguments", "{}")
+                res = await self.registry.dispatch(fn_name, raw_args)
+                results.append((cid, fn_name, res))
+                idx += 1
+
+        return results
 
     @staticmethod
     def _calls_signature(tool_calls: list[dict[str, Any]]) -> str:
@@ -134,6 +188,7 @@ class HarnessOrchestrator:
 
         consecutive_errors = 0
         deadline_warned = False
+        step_budget_warned = False
         verifier_rounds = 0
         force_pro_audit = False
         evidence_just_loaded = False
@@ -142,18 +197,19 @@ class HarnessOrchestrator:
         repeat_call_count = 0
         loop_detected = False
         effective_max_steps = (
-            max(self.config.max_steps, 40)
-            if recon.mode != TaskMode.CLI_WEB
+            max(self.config.max_steps, self.config.max_gui_steps)
+            if (recon.mode != TaskMode.CLI_WEB and self.config.max_steps >= 25)
             else self.config.max_steps
         )
 
         for step in range(1, effective_max_steps + 1):
             elapsed = time.monotonic() - start_time
             remaining = self.config.task_timeout_sec - elapsed
-            if remaining <= 25.0:
+            if remaining <= 22.0:
                 logger.warning("Hard timeout imminent (%.1fs left); stopping cleanly", remaining)
                 break
 
+            urgent_flush = remaining <= 50.0
             near_deadline = elapsed >= self.config.soft_deadline_sec
             if near_deadline and not deadline_warned:
                 deadline_warned = True
@@ -161,9 +217,28 @@ class HarnessOrchestrator:
                     {
                         "role": "user",
                         "content": (
-                            "CẢNH BÁO THỜI GIAN: Chỉ còn dưới 80 giây trước giới hạn 10 phút! "
+                            f"CẢNH BÁO THỜI GIAN: Chỉ còn khoảng {int(remaining)} giây trước giới hạn 10 phút! "
                             "Hãy ngừng khám phá thêm, lập tức hoàn tất và ghi kết quả tốt nhất vào "
                             "`/app/output/` (và lưu thao tác Web/GUI nếu có), sau đó kết thúc ngay."
+                        ),
+                    }
+                )
+            elif (
+                not deadline_warned
+                and not step_budget_warned
+                and effective_max_steps >= 8
+                and step >= effective_max_steps - 2
+            ):
+                step_budget_warned = True
+                steps_left = effective_max_steps - step + 1
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"CẢNH BÁO NGÂN SÁCH BƯỚC: Chỉ còn {steps_left} bước thực thi cuối cùng "
+                            f"(bước {step}/{effective_max_steps})! Hãy ngừng khám phá thêm, lập tức tổng hợp "
+                            "dữ liệu hiện có để ghi tệp kết quả vào `/app/output/` (hoặc bấm Lưu/Duyệt hoàn tất "
+                            "trên GUI), rồi kết thúc ngay."
                         ),
                     }
                 )
@@ -179,6 +254,7 @@ class HarnessOrchestrator:
                 evidence_just_loaded=evidence_just_loaded,
                 force_pro_audit=force_pro_audit,
                 near_deadline=near_deadline,
+                urgent_flush=urgent_flush,
             )
             loop_detected = False
             evidence_just_loaded = False
@@ -213,8 +289,8 @@ class HarnessOrchestrator:
             messages.append(result.raw_message)
 
             if not result.tool_calls:
-                # Phase 2: Deterministic Gate & Output Contract Verifier (0 LLM tokens)
-                if self.verifier is not None and verifier_rounds < 1 and not near_deadline:
+                # Phase 2: Deterministic Gate & Output Contract Verifier (0 LLM tokens, up to 2 rounds)
+                if self.verifier is not None and verifier_rounds < 2 and not urgent_flush:
                     verifier_rounds += 1
                     report = await self.verifier.verify(instruction=instruction, recon=recon)
                     if not report.passed:
@@ -234,15 +310,10 @@ class HarnessOrchestrator:
 
             step_had_error = False
             called_evidence_tool = False
-            for call in result.tool_calls:
-                call_id = str(call.get("id") or "")
-                fn = call.get("function") or {}
-                fn_name = str(fn.get("name") or "")
-                raw_args = fn.get("arguments", "{}")
-                if fn_name in ("read_pdf", "inspect_image"):
+            executed_calls = await self._execute_tool_calls(result.tool_calls)
+            for call_id, fn_name, tool_res in executed_calls:
+                if fn_name in _PARALLEL_READONLY_TOOLS:
                     called_evidence_tool = True
-
-                tool_res = await self.registry.dispatch(fn_name, raw_args)
                 if not tool_res.ok:
                     step_had_error = True
 

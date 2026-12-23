@@ -142,6 +142,38 @@ class TrajectoryRecorder:
         os.replace(tmp_path, self.trajectory_path)
 
 
+def extract_working_memory_note(reasoning: str | None, *, max_chars: int = 460) -> str:
+    """Distill factual observations from reasoning_content when assistant.content is empty.
+
+    Prevents multi-tab / multi-page amnesia on tool-calling turns where the model records
+    OCR rows or table observations inside `reasoning_content` and leaves `content` empty,
+    without replaying raw multi-kilobyte chain-of-thought back into the prompt.
+    """
+    if not reasoning:
+        return ""
+    lines = [ln.strip() for ln in reasoning.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+
+    # Prioritize structured factual lines (bullets, numbered rows, table pipes, key: value)
+    factual = [
+        ln
+        for ln in lines
+        if (
+            ln.startswith(("-", "*", "•", "|"))
+            or (len(ln) > 2 and ln[0].isdigit() and ln[1] in (".", ")"))
+            or (":" in ln and any(ch.isdigit() for ch in ln))
+        )
+    ]
+    selected = factual[-8:] if factual else lines[-4:]
+    joined = "\n".join(selected).strip()
+    if not joined:
+        return ""
+    if len(joined) > max_chars:
+        joined = joined[-max_chars:]
+    return f"[Ghi chú quan sát]:\n{joined}"
+
+
 def build_vnpt_request_kwargs(
     *,
     model: str,
@@ -257,17 +289,25 @@ class VNPTLLMRouter:
         choice = response.choices[0]
         msg = choice.message
         raw_dump = msg.model_dump(exclude_none=True)
-        # Keep assistant message valid for OpenAI replay (remove non-standard fields if needed)
-        replay_msg: dict[str, Any] = {"role": "assistant"}
-        if raw_dump.get("content") is not None:
-            replay_msg["content"] = raw_dump["content"]
-        if raw_dump.get("tool_calls"):
-            replay_msg["tool_calls"] = raw_dump["tool_calls"]
-        if "content" not in replay_msg and "tool_calls" not in replay_msg:
-            replay_msg["content"] = ""
-
         tool_calls: list[dict[str, Any]] = list(raw_dump.get("tool_calls") or [])
         reasoning = getattr(msg, "reasoning_content", None) or raw_dump.get("reasoning_content")
+
+        # Keep assistant message valid for OpenAI replay (remove non-standard fields if needed)
+        replay_msg: dict[str, Any] = {"role": "assistant"}
+        raw_content = raw_dump.get("content")
+        if raw_content is not None and str(raw_content).strip():
+            replay_msg["content"] = raw_content
+        elif tool_calls and reasoning:
+            note = extract_working_memory_note(str(reasoning))
+            if note:
+                replay_msg["content"] = self.recorder._scrub(note)
+        elif raw_content is not None and not tool_calls:
+            replay_msg["content"] = raw_content
+
+        if tool_calls:
+            replay_msg["tool_calls"] = tool_calls
+        if "content" not in replay_msg and "tool_calls" not in replay_msg:
+            replay_msg["content"] = ""
 
         usage_obj = getattr(response, "usage", None)
         usage = TokenUsage(
@@ -327,7 +367,8 @@ class VNPTLLMRouter:
                 temperature=temperature,
             )
 
-            max_local_attempts = 2
+            max_local_attempts = 3 if candidate_tier == ModelTier.PRO else 2
+            rate_limit_schedule = (3.5, 7.5, 12.5)
             for attempt in range(1, max_local_attempts + 1):
                 try:
                     response = await self.client.chat.completions.create(**req_kwargs)
@@ -373,7 +414,8 @@ class VNPTLLMRouter:
                     if self._is_infra_error(exc):
                         last_infra_exc = exc
                         is_rate_limit = isinstance(exc, RateLimitError) or getattr(exc, "status_code", None) == 429
-                        delay = (5.0 * attempt + random.uniform(0.5, 2.5)) if is_rate_limit else 2.5
+                        base_wait = rate_limit_schedule[min(attempt - 1, len(rate_limit_schedule) - 1)]
+                        delay = (base_wait + random.uniform(0.4, 2.0)) if is_rate_limit else (2.0 + random.uniform(0.2, 0.8))
                         logger.warning(
                             "Gateway error on %s (%s, attempt %d/%d); sleeping %.1fs",
                             model_id,
@@ -383,7 +425,7 @@ class VNPTLLMRouter:
                             delay,
                         )
                         await asyncio.sleep(delay)
-                        if attempt < max_local_attempts and is_rate_limit:
+                        if attempt < max_local_attempts and (is_rate_limit or attempt == 1):
                             continue
                         break
                     raise

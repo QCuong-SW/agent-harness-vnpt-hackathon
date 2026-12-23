@@ -64,7 +64,7 @@ class ContextManager:
     def __init__(
         self,
         *,
-        max_gui_images: int = 2,
+        max_gui_images: int = 4,
         soft_token_budget: int = 44000,
         old_tool_output_cap: int = 1200,
     ) -> None:

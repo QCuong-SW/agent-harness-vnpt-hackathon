@@ -63,11 +63,12 @@ class HarnessConfig:
     """All tunable runtime knobs for ConflictRoiAgent (loaded from environment)."""
 
     task_timeout_sec: float = 600.0
-    soft_deadline_sec: float = 520.0
-    llm_timeout_sec: float = 60.0
-    llm_max_retries: int = 1
-    max_steps: int = 25
-    max_gui_images: int = 2
+    soft_deadline_sec: float = 470.0
+    llm_timeout_sec: float = 45.0
+    llm_max_retries: int = 0
+    max_steps: int = 36
+    max_gui_steps: int = 50
+    max_gui_images: int = 4
     max_stdout_chars: int = 5000
     shell_timeout_sec: int = 60
     python_timeout_sec: int = 90
@@ -77,16 +78,17 @@ class HarnessConfig:
     @classmethod
     def from_env(cls, fallback_model: str | None = None) -> HarnessConfig:
         task_timeout = _env_float("CONFLICT_ROI_TASK_TIMEOUT_SEC", 600.0, minimum=30.0)
-        soft_deadline = _env_float("CONFLICT_ROI_SOFT_DEADLINE_SEC", 520.0, minimum=20.0)
+        soft_deadline = _env_float("CONFLICT_ROI_SOFT_DEADLINE_SEC", 470.0, minimum=20.0)
         soft_deadline = min(soft_deadline, max(20.0, task_timeout - 20.0))
 
         return cls(
             task_timeout_sec=task_timeout,
             soft_deadline_sec=soft_deadline,
-            llm_timeout_sec=_env_float("CONFLICT_ROI_LLM_TIMEOUT_SEC", 60.0, minimum=10.0),
-            llm_max_retries=_env_int("CONFLICT_ROI_LLM_MAX_RETRIES", 1, minimum=0),
-            max_steps=_env_int("CONFLICT_ROI_MAX_STEPS", 25, minimum=1),
-            max_gui_images=_env_int("CONFLICT_ROI_MAX_GUI_IMAGES", 2, minimum=1),
+            llm_timeout_sec=_env_float("CONFLICT_ROI_LLM_TIMEOUT_SEC", 45.0, minimum=10.0),
+            llm_max_retries=_env_int("CONFLICT_ROI_LLM_MAX_RETRIES", 0, minimum=0),
+            max_steps=_env_int("CONFLICT_ROI_MAX_STEPS", 36, minimum=1),
+            max_gui_steps=_env_int("CONFLICT_ROI_MAX_GUI_STEPS", 50, minimum=1),
+            max_gui_images=_env_int("CONFLICT_ROI_MAX_GUI_IMAGES", 4, minimum=1),
             max_stdout_chars=_env_int("CONFLICT_ROI_MAX_STDOUT_CHARS", 5000, minimum=500),
             shell_timeout_sec=_env_int("CONFLICT_ROI_SHELL_TIMEOUT_SEC", 60, minimum=5),
             python_timeout_sec=_env_int("CONFLICT_ROI_PYTHON_TIMEOUT_SEC", 90, minimum=5),

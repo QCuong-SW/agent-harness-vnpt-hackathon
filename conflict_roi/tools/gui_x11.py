@@ -47,27 +47,37 @@ def type_utf8(text: str) -> tuple[int, str]:
     is_ascii = all(ord(ch) < 128 for ch in text)
     if is_ascii:
         return run_xdo("type", "--clearmodifiers", "--delay", "15", "--", text)
-    # Prefer clipboard paste for Vietnamese UTF-8 diacritics
+    # Prefer clipboard paste for Vietnamese UTF-8 diacritics (DEVNULL prevents xclip fork pipe hang)
     if shutil.which("xclip"):
-        p = subprocess.run(
-            ["xclip", "-selection", "clipboard"],
-            input=text.encode("utf-8"),
-            env=env,
-            capture_output=True,
-        )
-        if p.returncode == 0:
-            time.sleep(0.08)
-            return run_xdo("key", "--clearmodifiers", "ctrl+v")
+        try:
+            p = subprocess.run(
+                ["xclip", "-selection", "clipboard"],
+                input=text.encode("utf-8"),
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+            if p.returncode == 0:
+                time.sleep(0.08)
+                return run_xdo("key", "--clearmodifiers", "ctrl+v")
+        except subprocess.TimeoutExpired:
+            pass
     if shutil.which("xsel"):
-        p = subprocess.run(
-            ["xsel", "--clipboard", "--input"],
-            input=text.encode("utf-8"),
-            env=env,
-            capture_output=True,
-        )
-        if p.returncode == 0:
-            time.sleep(0.08)
-            return run_xdo("key", "--clearmodifiers", "ctrl+v")
+        try:
+            p = subprocess.run(
+                ["xsel", "--clipboard", "--input"],
+                input=text.encode("utf-8"),
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+            if p.returncode == 0:
+                time.sleep(0.08)
+                return run_xdo("key", "--clearmodifiers", "ctrl+v")
+        except subprocess.TimeoutExpired:
+            pass
     return run_xdo("type", "--clearmodifiers", "--delay", "20", "--", text)
 
 KEY_MAP = {

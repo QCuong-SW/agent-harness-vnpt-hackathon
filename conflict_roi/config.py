@@ -64,8 +64,8 @@ class HarnessConfig:
 
     task_timeout_sec: float = 600.0
     soft_deadline_sec: float = 520.0
-    llm_timeout_sec: float = 120.0
-    llm_max_retries: int = 2
+    llm_timeout_sec: float = 60.0
+    llm_max_retries: int = 1
     max_steps: int = 25
     max_gui_images: int = 2
     max_stdout_chars: int = 5000
@@ -83,8 +83,8 @@ class HarnessConfig:
         return cls(
             task_timeout_sec=task_timeout,
             soft_deadline_sec=soft_deadline,
-            llm_timeout_sec=_env_float("CONFLICT_ROI_LLM_TIMEOUT_SEC", 120.0, minimum=10.0),
-            llm_max_retries=_env_int("CONFLICT_ROI_LLM_MAX_RETRIES", 2, minimum=0),
+            llm_timeout_sec=_env_float("CONFLICT_ROI_LLM_TIMEOUT_SEC", 60.0, minimum=10.0),
+            llm_max_retries=_env_int("CONFLICT_ROI_LLM_MAX_RETRIES", 1, minimum=0),
             max_steps=_env_int("CONFLICT_ROI_MAX_STEPS", 25, minimum=1),
             max_gui_images=_env_int("CONFLICT_ROI_MAX_GUI_IMAGES", 2, minimum=1),
             max_stdout_chars=_env_int("CONFLICT_ROI_MAX_STDOUT_CHARS", 5000, minimum=500),

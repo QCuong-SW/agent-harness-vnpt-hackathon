@@ -95,6 +95,7 @@ class ConflictRoiAgent(BaseAgent):
             registry = ToolRegistry()
             shell_tools = ShellTools(
                 environment,
+                mode=recon.mode,
                 max_stdout_chars=config.max_stdout_chars,
                 shell_timeout_sec=config.shell_timeout_sec,
                 python_timeout_sec=config.python_timeout_sec,

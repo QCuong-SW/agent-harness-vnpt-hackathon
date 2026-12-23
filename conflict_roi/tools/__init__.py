@@ -278,15 +278,16 @@ def register_gui_tools(registry: ToolRegistry, gui_tools: Any) -> None:
     registry.register(
         name="gui_act",
         description=(
-            "Thực thi một chuỗi 1–6 thao tác GUI liên tiếp rồi tự động chụp lại màn hình mới kèm lưới tọa độ 100px "
+            "Thực thi một chuỗi 1–8 thao tác GUI liên tiếp rồi tự động chụp lại màn hình mới kèm lưới tọa độ 100px "
             "(dấu tròn đỏ đánh dấu vị trí click gần nhất). "
-            "Các loại thao tác: "
-            "{'type':'click','x':X,'y':Y}, {'type':'double_click','x':X,'y':Y}, "
+            "Các loại thao tác chuẩn: "
+            "{'type':'clear_and_type','x':X,'y':Y,'text':'chuỗi UTF-8 có dấu'} (KHUYÊN DÙNG cho mọi ô nhập liệu để tự xóa sạch nội dung cũ rồi nhập mới), "
+            "{'type':'click','x':X,'y':Y}, {'type':'double_click','x':X,'y':Y}, {'type':'triple_click','x':X,'y':Y}, "
             "{'type':'drag','x1':X1,'y1':Y1,'x2':X2,'y2':Y2}, "
             "{'type':'type','text':'chuỗi UTF-8 có dấu'}, "
-            "{'type':'key','key':'Return'|'Tab'|'Escape'|'ctrl+a'|'BackSpace'}, "
+            "{'type':'key','key':'Return'|'Tab'|'Escape'|'Page_Down'|'Page_Up'|'BackSpace'}, "
             "{'type':'scroll','x':X,'y':Y,'direction':'down'|'up','amount':5}, "
-            "{'type':'wait','seconds':0.5}."
+            "{'type':'wait','seconds':1.0}."
         ),
         parameters={
             "type": "object",
@@ -294,7 +295,7 @@ def register_gui_tools(registry: ToolRegistry, gui_tools: Any) -> None:
                 "actions": {
                     "type": "array",
                     "items": {"type": "object"},
-                    "description": "Danh sách 1–6 thao tác JSON cần thực hiện tuần tự.",
+                    "description": "Danh sách 1–8 thao tác JSON cần thực hiện tuần tự.",
                 },
                 "take_screenshot": {
                     "type": "boolean",
@@ -302,7 +303,7 @@ def register_gui_tools(registry: ToolRegistry, gui_tools: Any) -> None:
                 },
                 "wait_after_sec": {
                     "type": "number",
-                    "description": "Số giây chờ giao diện cập nhật trước khi chụp ảnh (mặc định 0.6).",
+                    "description": "Số giây chờ giao diện/PDF cập nhật trước khi chụp ảnh (mặc định 1.0).",
                 },
                 "show_grid": {
                     "type": "boolean",

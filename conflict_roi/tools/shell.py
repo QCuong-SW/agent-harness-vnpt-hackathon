@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import base64
+import re
 
 from harbor.environments.base import BaseEnvironment
 
-from conflict_roi.models import ToolResult
+from conflict_roi.models import TaskMode, ToolResult
+
+_HTTP_GUI_ISOLATED_NET_RE = re.compile(
+    r"(\.gui_token|gui\.local|\b(?:erp|mail|shop|hr|crm|app|web|portal|api)\.local\b)",
+    re.IGNORECASE,
+)
+_X11_DIRECT_BYPASS_RE = re.compile(r"\b(xdotool|import\s+-window)\b")
 
 
 def truncate_output(text: str, max_chars: int = 5000) -> str:
@@ -30,20 +37,50 @@ class ShellTools:
         self,
         environment: BaseEnvironment,
         *,
+        mode: TaskMode = TaskMode.CLI_WEB,
         max_stdout_chars: int = 5000,
         shell_timeout_sec: int = 60,
         python_timeout_sec: int = 90,
     ) -> None:
         self.environment = environment
+        self.mode = mode
         self.max_stdout_chars = max_stdout_chars
         self.shell_timeout_sec = shell_timeout_sec
         self.python_timeout_sec = python_timeout_sec
         self._py_counter = 0
 
+    def _check_modality_guard(self, tool_name: str, payload: str) -> ToolResult | None:
+        """Fail fast (0.01s) when GUI tasks attempt impossible network/X11 bypasses."""
+        if self.mode == TaskMode.HTTP_GUI and _HTTP_GUI_ISOLATED_NET_RE.search(payload):
+            return ToolResult(
+                tool_name=tool_name,
+                ok=False,
+                output=(
+                    "CHẶN NHANH (KIẾN TRÚC MẠNG CÔ LẬP HTTP_GUI): Trong chế độ `http_gui`, máy chủ Web/ERP/Mail "
+                    "(`*.local:8080`) và trình duyệt Chromium chạy ở container `gui` tách biệt hoàn toàn về mạng "
+                    "và ổ đĩa — container hiện tại KHÔNG THỂ `curl`, phân giải DNS hay tải tệp trực tiếp từ đó. "
+                    "Hãy dùng `gui_act` và `gui_observe(show_grid=false, crop=[...])` để xem trang/đọc PDF ngay "
+                    "trên tab trình duyệt; chỉ dùng `run_python` để tính toán số liệu và ghi `/app/output/`."
+                ),
+            )
+        if self.mode == TaskMode.X11_GUI and _X11_DIRECT_BYPASS_RE.search(payload):
+            return ToolResult(
+                tool_name=tool_name,
+                ok=False,
+                output=(
+                    "CHẶN NHANH (CHẾ ĐỘ X11_GUI): Không gọi trực tiếp `xdotool`/`import` qua shell. "
+                    "Hãy dùng `gui_observe` và `gui_act` (hỗ trợ `clear_and_type` xử lý chuẩn ô nhập Tkinter + lưới tọa độ)."
+                ),
+            )
+        return None
+
     async def run_shell(self, command: str, timeout_sec: int | None = None) -> ToolResult:
         """Execute a bash command inside the container and return truncated stdout/stderr."""
         if not command or not command.strip():
             return ToolResult(tool_name="run_shell", ok=False, output="Lỗi: tham số command rỗng.")
+        blocked = self._check_modality_guard("run_shell", command)
+        if blocked is not None:
+            return blocked
         eff_timeout = min(max(5, int(timeout_sec or self.shell_timeout_sec)), 240)
         try:
             res = await self.environment.exec(command, timeout_sec=eff_timeout)
@@ -74,6 +111,9 @@ class ShellTools:
         """Upload a Python script to /tmp via base64 (zero escaping bugs) and run it."""
         if not code or not code.strip():
             return ToolResult(tool_name="run_python", ok=False, output="Lỗi: tham số code rỗng.")
+        blocked = self._check_modality_guard("run_python", code)
+        if blocked is not None:
+            return blocked
         self._py_counter += 1
         script_path = f"/tmp/_cr_step_{self._py_counter}.py"
         encoded = base64.b64encode(code.encode("utf-8")).decode("ascii")

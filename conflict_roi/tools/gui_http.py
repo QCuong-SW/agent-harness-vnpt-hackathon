@@ -4,6 +4,12 @@ Powers the 11 `track2-gui-desktop` tasks where Chromium runs on an isolated
 desktop container accessible strictly through:
 - GET  http://gui.local:8000/v1/screenshot  (Authorization: Bearer <token>)
 - POST http://gui.local:8000/v1/action      (JSON: click, double_click, drag, type, key, scroll, wait)
+
+Stage 9 (v1.5.0) upgrades:
+- Full wire-protocol normalizer translating unified `scroll` (`direction`/`amount` or small `dy`)
+  into pixel wheel delta `{"x", "y", "dy"}`, unified `key` (`"Escape"`, `"ctrl+a"`) into
+  `{"keys": ["ctrl", "a"]}` (with fallback), and `drag` coordinate aliases.
+- Atomic `clear_and_type` and `triple_click` macro actions for 1-turn reliable input editing.
 """
 
 from __future__ import annotations
@@ -16,6 +22,80 @@ from harbor.environments.base import BaseEnvironment
 
 from conflict_roi.models import ToolResult
 from conflict_roi.tools.vision import draw_coordinate_grid
+
+_KEY_ALIASES: dict[str, str] = {
+    "enter": "Return",
+    "return": "Return",
+    "esc": "Escape",
+    "escape": "Escape",
+    "tab": "Tab",
+    "backspace": "BackSpace",
+    "delete": "Delete",
+    "space": "space",
+    "up": "Up",
+    "down": "Down",
+    "left": "Left",
+    "right": "Right",
+    "home": "Home",
+    "end": "End",
+    "pageup": "Page_Up",
+    "page_up": "Page_Up",
+    "prior": "Page_Up",
+    "pagedown": "Page_Down",
+    "page_down": "Page_Down",
+    "next": "Page_Down",
+    "ctrl": "ctrl",
+    "control": "ctrl",
+    "alt": "alt",
+    "shift": "shift",
+}
+
+
+def parse_http_gui_keys(raw: Any) -> list[str]:
+    """Normalize string or list key specification into `gui.local:8000`'s `keys: list[str]` format."""
+    if isinstance(raw, list):
+        tokens: list[str] = []
+        for item in raw:
+            s = str(item).strip()
+            if not s:
+                continue
+            if "+" in s and len(s) > 1:
+                tokens.extend(parse_http_gui_keys(s))
+            else:
+                tokens.append(_KEY_ALIASES.get(s.lower(), s))
+        return tokens
+
+    s = str(raw or "").strip()
+    if not s:
+        return []
+    # Handle trailing '+' or '-' combos like 'ctrl+-' or 'ctrl++'
+    if s.lower().endswith("+-"):
+        prefix = s[:-2]
+        parts = [p for p in prefix.split("+") if p.strip()] + ["minus"]
+    elif s.lower().endswith("++"):
+        prefix = s[:-2]
+        parts = [p for p in prefix.split("+") if p.strip()] + ["equal"]
+    else:
+        parts = [p.strip() for p in s.split("+") if p.strip()]
+    return [_KEY_ALIASES.get(p.lower(), p) for p in parts]
+
+
+def normalize_http_gui_scroll_dy(act: dict[str, Any]) -> int:
+    """Convert unified scroll specification into realistic browser pixel wheel `dy`."""
+    if "dy" in act or "delta_y" in act:
+        raw_dy = int(round(float(act.get("dy", act.get("delta_y", 0)))))
+        if raw_dy == 0:
+            return 400
+        # Models often pass click-ticks like dy=5 expecting 5 wheel notches (~500px)
+        if abs(raw_dy) <= 25:
+            return raw_dy * 100
+        return raw_dy
+
+    amt = max(1, int(round(float(act.get("amount", 5)))))
+    direction = str(act.get("direction", "down")).strip().lower()
+    sign = -1 if direction == "up" else 1
+    return sign * (amt * 100 if amt <= 25 else amt)
+
 
 _HTTP_GUI_BATCH_SCRIPT = r"""
 import base64, json, sys, time, urllib.error, urllib.request
@@ -34,6 +114,51 @@ if not token_path.is_file():
 token = token_path.read_text(encoding="utf-8").strip()
 headers_auth = {"Authorization": f"Bearer {token}"}
 
+KEY_ALIASES = {
+    "enter": "Return", "return": "Return",
+    "esc": "Escape", "escape": "Escape",
+    "tab": "Tab", "backspace": "BackSpace", "delete": "Delete",
+    "space": "space", "up": "Up", "down": "Down", "left": "Left", "right": "Right",
+    "home": "Home", "end": "End",
+    "pageup": "Page_Up", "page_up": "Page_Up", "prior": "Page_Up",
+    "pagedown": "Page_Down", "page_down": "Page_Down", "next": "Page_Down",
+    "ctrl": "ctrl", "control": "ctrl", "alt": "alt", "shift": "shift",
+}
+
+def parse_keys(raw):
+    if isinstance(raw, list):
+        out = []
+        for it in raw:
+            s = str(it).strip()
+            if not s:
+                continue
+            if "+" in s and len(s) > 1:
+                out.extend(parse_keys(s))
+            else:
+                out.append(KEY_ALIASES.get(s.lower(), s))
+        return out
+    s = str(raw or "").strip()
+    if not s:
+        return []
+    if s.lower().endswith("+-"):
+        parts = [p for p in s[:-2].split("+") if p.strip()] + ["minus"]
+    elif s.lower().endswith("++"):
+        parts = [p for p in s[:-2].split("+") if p.strip()] + ["equal"]
+    else:
+        parts = [p.strip() for p in s.split("+") if p.strip()]
+    return [KEY_ALIASES.get(p.lower(), p) for p in parts]
+
+def compute_dy(act):
+    if "dy" in act or "delta_y" in act:
+        raw_dy = int(round(float(act.get("dy", act.get("delta_y", 0)))))
+        if raw_dy == 0:
+            return 400
+        return raw_dy * 100 if abs(raw_dy) <= 25 else raw_dy
+    amt = max(1, int(round(float(act.get("amount", 5)))))
+    direction = str(act.get("direction", "down")).strip().lower()
+    sign = -1 if direction == "up" else 1
+    return sign * (amt * 100 if amt <= 25 else amt)
+
 def post_action(payload: dict) -> tuple[int, str]:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
@@ -50,16 +175,87 @@ def post_action(payload: dict) -> tuple[int, str]:
     except Exception as e:
         return 0, f"{type(e).__name__}: {e}"
 
-def normalize_payload(act: dict, key_name: str) -> dict:
-    p = {k: v for k, v in act.items() if k not in ("action", "type") and v is not None}
-    kind = str(act.get("action") or act.get("type") or "").strip().lower()
-    p[key_name] = kind
-    return p
+preferred_key = "type"
+
+def send_with_key_adapt(base_payload: dict, kind: str) -> tuple[int, str]:
+    global preferred_key
+    p1 = {**base_payload, preferred_key: kind}
+    code, resp = post_action(p1)
+    if code in (400, 422):
+        alt_key = "action" if preferred_key == "type" else "type"
+        code2, resp2 = post_action({**base_payload, alt_key: kind})
+        if 200 <= code2 < 300:
+            preferred_key = alt_key
+            return code2, resp2
+    return code, resp
+
+def exec_single_primitive(kind: str, act: dict) -> tuple[int, str]:
+    if kind in ("click", "double_click"):
+        payload = {"x": int(act["x"]), "y": int(act["y"])}
+        if "button" in act and act["button"] is not None:
+            payload["button"] = act["button"]
+        return send_with_key_adapt(payload, kind)
+
+    if kind == "triple_click":
+        x, y = int(act["x"]), int(act["y"])
+        code, resp = send_with_key_adapt({"x": x, "y": y}, "triple_click")
+        if 200 <= code < 300:
+            return code, resp
+        for _ in range(3):
+            code, resp = send_with_key_adapt({"x": x, "y": y}, "click")
+            time.sleep(0.05)
+        return code, resp
+
+    if kind == "type":
+        return send_with_key_adapt({"text": str(act.get("text", ""))}, "type")
+
+    if kind == "key":
+        keys_list = parse_keys(act.get("keys") if act.get("keys") is not None else act.get("key"))
+        if not keys_list:
+            return 400, "Thiếu tham số key/keys"
+        code, resp = send_with_key_adapt({"keys": keys_list}, "key")
+        if code in (400, 422):
+            joined = "+".join(keys_list)
+            code2, resp2 = send_with_key_adapt({"key": joined}, "key")
+            if 200 <= code2 < 300:
+                return code2, resp2
+        return code, resp
+
+    if kind == "scroll":
+        x = int(act.get("x", 640))
+        y = int(act.get("y", 360))
+        dy = compute_dy(act)
+        payload = {"x": x, "y": y, "dy": dy}
+        if "dx" in act and act["dx"] is not None:
+            payload["dx"] = int(act["dx"])
+        code, resp = send_with_key_adapt(payload, "scroll")
+        if code in (400, 422):
+            code2, resp2 = send_with_key_adapt({"x": x, "y": y, "delta_y": dy}, "scroll")
+            if 200 <= code2 < 300:
+                return code2, resp2
+        return code, resp
+
+    if kind == "drag":
+        x1 = int(act.get("x1", act.get("from_x", act.get("x", 0))))
+        y1 = int(act.get("y1", act.get("from_y", act.get("y", 0))))
+        x2 = int(act.get("x2", act.get("to_x", 0)))
+        y2 = int(act.get("y2", act.get("to_y", 0)))
+        code, resp = send_with_key_adapt({"x1": x1, "y1": y1, "x2": x2, "y2": y2}, "drag")
+        if code in (400, 422):
+            code2, resp2 = send_with_key_adapt({"from_x": x1, "from_y": y1, "to_x": x2, "to_y": y2}, "drag")
+            if 200 <= code2 < 300:
+                return code2, resp2
+            code3, resp3 = send_with_key_adapt({"start_x": x1, "start_y": y1, "end_x": x2, "end_y": y2}, "drag")
+            if 200 <= code3 < 300:
+                return code3, resp3
+        return code, resp
+
+    raw_clean = {k: v for k, v in act.items() if k not in ("action", "type") and v is not None}
+    return send_with_key_adapt(raw_clean, kind)
 
 logs = []
 all_ok = True
 last_click = None
-preferred_key = "type"
 
 for idx, act in enumerate(actions):
     if not isinstance(act, dict):
@@ -67,25 +263,46 @@ for idx, act in enumerate(actions):
         all_ok = False
         continue
     kind = str(act.get("action") or act.get("type") or "").strip().lower()
+
     if kind == "wait":
         secs = min(max(0.05, float(act.get("seconds", act.get("duration", 0.5)))), 10.0)
         time.sleep(secs)
         logs.append(f"#{idx+1}: wait {secs:.2f}s OK")
         continue
 
-    if kind in ("click", "double_click") and "x" in act and "y" in act:
+    if kind in ("clear_and_type", "clear"):
+        if "x" in act and "y" in act:
+            cx, cy = int(act["x"]), int(act["y"])
+            last_click = [cx, cy]
+            c_code, c_resp = exec_single_primitive("click", {"x": cx, "y": cy})
+            if not (200 <= c_code < 300):
+                all_ok = False
+                logs.append(f"#{idx+1}: {kind} click LỖI HTTP {c_code}: {c_resp[:200]}")
+                break
+            time.sleep(0.10)
+        exec_single_primitive("key", {"keys": ["ctrl", "a"]})
+        time.sleep(0.05)
+        exec_single_primitive("key", {"keys": ["BackSpace"]})
+        time.sleep(0.05)
+        exec_single_primitive("key", {"keys": ["End"]})
+        exec_single_primitive("key", {"keys": ["shift", "Home"]})
+        exec_single_primitive("key", {"keys": ["BackSpace"]})
+        text_val = str(act.get("text", ""))
+        if kind == "clear_and_type" and text_val:
+            time.sleep(0.06)
+            t_code, t_resp = exec_single_primitive("type", {"text": text_val})
+            if not (200 <= t_code < 300):
+                all_ok = False
+                logs.append(f"#{idx+1}: {kind} type LỖI HTTP {t_code}: {t_resp[:200]}")
+                break
+        logs.append(f"#{idx+1}: {kind} OK")
+        time.sleep(0.15)
+        continue
+
+    if kind in ("click", "double_click", "triple_click") and "x" in act and "y" in act:
         last_click = [int(act["x"]), int(act["y"])]
 
-    payload = normalize_payload(act, preferred_key)
-    code, resp = post_action(payload)
-    # Auto-adapt between {"type": ...} and {"action": ...} if server rejects field name
-    if code in (400, 422):
-        alt_key = "action" if preferred_key == "type" else "type"
-        code2, resp2 = post_action(normalize_payload(act, alt_key))
-        if 200 <= code2 < 300:
-            preferred_key = alt_key
-            code, resp = code2, resp2
-
+    code, resp = exec_single_primitive(kind, act)
     if 200 <= code < 300:
         logs.append(f"#{idx+1}: {kind} OK")
     else:
@@ -98,7 +315,7 @@ shot_b64 = ""
 shot_err = ""
 if take_shot:
     if wait_after > 0:
-        time.sleep(min(wait_after, 5.0))
+        time.sleep(min(wait_after, 8.0))
     try:
         req = urllib.request.Request(f"{base_url}/v1/screenshot", headers=headers_auth, method="GET")
         with urllib.request.urlopen(req, timeout=20) as r:
@@ -196,21 +413,21 @@ class HttpGuiTools:
         self,
         actions: list[dict[str, Any]],
         take_screenshot: bool = True,
-        wait_after_sec: float = 0.6,
+        wait_after_sec: float = 1.0,
         show_grid: bool = True,
     ) -> ToolResult:
-        """Execute a batch of 1..6 GUI actions and return the updated gridded screenshot."""
+        """Execute a batch of 1..8 GUI actions and return the updated gridded screenshot."""
         if not actions or not isinstance(actions, list):
             return ToolResult(
                 tool_name="gui_act",
                 ok=False,
-                output="Lỗi: `actions` phải là danh sách 1–6 thao tác JSON (click, double_click, drag, type, key, scroll, wait).",
+                output="Lỗi: `actions` phải là danh sách 1–8 thao tác JSON (click, double_click, triple_click, clear_and_type, drag, type, key, scroll, wait).",
             )
-        capped = actions[:6]
+        capped = actions[:8]
         data = await self._run_batch(
             capped,
             take_screenshot=take_screenshot,
-            wait_after_sec=max(0.0, min(float(wait_after_sec), 5.0)),
+            wait_after_sec=max(0.0, min(float(wait_after_sec), 8.0)),
         )
         if isinstance(data.get("last_click"), list) and len(data["last_click"]) == 2:
             self._last_click = (int(data["last_click"][0]), int(data["last_click"][1]))

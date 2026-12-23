@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 # Self-contained recon script executed once inside the container (0 LLM tokens).
 _RECON_SCRIPT = r"""
-import hashlib, json, os, shutil, subprocess
+import hashlib, json, os, re, shutil, sqlite3, subprocess, tarfile, zipfile
 from pathlib import Path
 
 def sha256_file(p: Path) -> str:
@@ -70,7 +70,34 @@ def preview_file(p: Path) -> tuple[str, str]:
                 with Image.open(p) as im:
                     return "image", f"{im.width}x{im.height} ({im.mode})"
             except Exception:
-                return "image", "ảnh (dùng inspect_image)"
+                return "image", "ảnh (dùng inspect_image / inspect_images_batch)"
+        if ext in (".db", ".sqlite", ".sqlite3"):
+            try:
+                con = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+                cur = con.cursor()
+                tbls = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+                con.close()
+                return "sqlite", f"tables: {tbls[:8]}"
+            except Exception:
+                return "sqlite", "cơ sở dữ liệu SQLite"
+        if ext == ".zip":
+            try:
+                with zipfile.ZipFile(p, "r") as zf:
+                    names = zf.namelist()
+                    return "zip", f"{len(names)} mục; mẫu: {names[:6]}"
+            except Exception:
+                return "zip", "tệp nén .zip"
+        if ext in (".tar", ".tgz") or p.name.lower().endswith(".tar.gz"):
+            try:
+                with tarfile.open(p, "r:*") as tf:
+                    names = tf.getnames()
+                    return "tar", f"{len(names)} mục; mẫu: {names[:6]}"
+            except Exception:
+                return "tar", "tệp nén tar"
+        if ext == ".sql":
+            text = p.read_text(encoding="utf-8", errors="replace")
+            tbls = sorted(set(re.findall(r"(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`\"']?([A-Za-z0-9_]+)", text)))
+            return "sql", f"{len(text.splitlines())} dòng; tables: {tbls[:8]}"
         if ext == ".gz":
             return "gz", "tệp nén .gz"
         if ext == ".docx":
@@ -92,7 +119,8 @@ else:
     mode = "cli_web"
 
 files = []
-scan_dirs = [
+skip_dir_names = {"output", ".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache"}
+priority_dirs = [
     root / "files",
     root / "du_lieu_cu",
     root / "logs",
@@ -102,10 +130,19 @@ scan_dirs = [
     root / "backups",
     root / "config",
 ]
+dynamic_dirs = []
+if root.is_dir():
+    for entry in sorted(root.iterdir()):
+        if entry.is_dir() and not entry.name.startswith(".") and entry.name not in skip_dir_names and entry not in priority_dirs:
+            dynamic_dirs.append(entry)
+
+scan_dirs = [*priority_dirs, *dynamic_dirs]
 seen = set()
 for base in scan_dirs:
     if base.is_dir():
         for p in sorted(base.rglob("*")):
+            if any(part in skip_dir_names for part in p.parts):
+                continue
             if p.is_file():
                 sp = str(p)
                 if sp in seen:
@@ -154,6 +191,20 @@ for mod_name in ("openpyxl", "pypdf", "pdfplumber", "PIL", "requests", "bs4", "d
     except Exception:
         installed[f"py:{mod_name}"] = False
 
+internal_hosts = []
+hosts_file = Path("/etc/hosts")
+if hosts_file.is_file():
+    std_hosts = {"localhost", "ip6-localhost", "ip6-loopback", "ip6-localnet", "ip6-mcastprefix", "ip6-allnodes", "ip6-allrouters"}
+    own_host = os.uname().nodename if hasattr(os, "uname") else ""
+    for line in hosts_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        for h in parts[1:]:
+            if h not in std_hosts and h != own_host and h not in internal_hosts:
+                internal_hosts.append(h)
+
 print(json.dumps({
     "mode": mode,
     "has_session_cookie": has_session,
@@ -161,6 +212,7 @@ print(json.dumps({
     "has_x11_display": has_x11,
     "workdir": os.getcwd(),
     "files": files[:150],
+    "internal_hosts": internal_hosts[:20],
     "installed_tools": installed,
     "baseline_hashes": baseline_hashes,
 }, ensure_ascii=False))
@@ -212,6 +264,7 @@ async def run_zero_token_recon(environment: BaseEnvironment) -> ReconReport:
         has_x11_display=bool(data.get("has_x11_display")),
         workdir=str(data.get("workdir") or "/app"),
         files=files,
+        internal_hosts=[str(h) for h in (data.get("internal_hosts") or []) if str(h).strip()],
         installed_tools=dict(data.get("installed_tools") or {}),
         baseline_hashes=dict(data.get("baseline_hashes") or {}),
     )

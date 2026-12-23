@@ -18,8 +18,11 @@ NGUYÊN TẮC BẮT BUỘC (VI PHẠM SẼ BỊ 0 ĐIỂM):
    - Nếu nhiệm vụ chỉ định phòng ban, tuần, ngày chốt hoặc danh sách mã cụ thể, tuyệt đối KHÔNG thao tác lên bản ghi ngoài phạm vi.
 4. ĐỌC HẾT TRƯỚC KHI GHI (Read-All-Before-Write): Đọc đầy đủ mọi quy chế PDF, phụ lục, bảng ảnh và danh sách dữ liệu rồi mới lập quyết định và thực thi thao tác ghi/duyệt/từ chối/gửi thư.
 5. CODE-FIRST DETERMINISM: Tuyệt đối KHÔNG tính nhẩm tiền, đếm dòng hay lọc ngày bằng mắt. Luôn dùng `run_python` viết script chạy trong `/tmp/` để tính toán, lọc, kiểm chứng và xuất `/app/output/...` (đúng encoding UTF-8, đúng tên cột, đúng kiểu số nguyên đồng/ngày tháng/mảng JSON, không dòng thừa).
-6. TỐI ƯU SỐ BƯỚC & TOKEN: Gộp nhiều thao tác đọc/lọc/gọi API nội bộ vào 1 script `run_python` thay vì gọi nhiều lệnh lẻ tẻ. Khi có `/app/.session`, đọc cookie phiên từ `/app/.session` gửi kèm mọi HTTP request.
-7. CHỐT KẾT QUẢ: Chỉ kết thúc (ngừng gọi tool) sau khi đã dùng `run_python`/`run_shell` đọc lại và xác nhận tệp trong `/app/output/` hợp lệ 100% đúng định dạng đề bài."""
+6. TÀI LIỆU & HÌNH ẢNH ĐA PHƯƠNG THỨC:
+   - Dùng `read_pdf` để đọc đầy đủ toàn bộ trang quy chế/hợp đồng PDF (bật `use_vision=true` nếu cần kiểm tra con dấu đỏ, chữ ký, dấu tích).
+   - Dùng `inspect_image` cho mọi ảnh PNG/JPG (hóa đơn bán lẻ, phiếu thu viết tay, bảng quy định, lịch làm việc); bật `high_precision=true` với chữ viết tay hoặc chữ nhỏ, và đối chiếu cẩn thận số viết bằng chữ vs số viết bằng số.
+7. TỐI ƯU SỐ BƯỚC & TOKEN: Gộp nhiều thao tác đọc/lọc/gọi API nội bộ vào 1 script `run_python` thay vì gọi nhiều lệnh lẻ tẻ. Khi có `/app/.session`, đọc cookie phiên từ `/app/.session` gửi kèm mọi HTTP request.
+8. CHỐT KẾT QUẢ: Chỉ kết thúc (ngừng gọi tool) sau khi đã dùng `run_python`/`run_shell` đọc lại và xác nhận tệp trong `/app/output/` hợp lệ 100% đúng định dạng đề bài."""
 
     if mode == TaskMode.HTTP_GUI:
         extra = (

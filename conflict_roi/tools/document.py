@@ -1,0 +1,273 @@
+"""Multimodal PDF and enterprise document reader tool.
+
+Extracts text + tables quickly using zero-vision Python libraries inside the
+container (`pdfplumber` / `pypdf` / `pdftotext`), and automatically falls back
+to page-to-PNG rendering + Vision sub-calls when the PDF is scanned or when
+visual elements (red stamps, handwritten signatures, ✓/✗ marks) are requested.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+from typing import Any
+
+from harbor.environments.base import BaseEnvironment
+
+from conflict_roi.models import ToolResult
+from conflict_roi.tools.shell import truncate_output
+from conflict_roi.tools.vision import VisionTools
+
+logger = logging.getLogger(__name__)
+
+_MAX_VISION_PAGES = 6
+
+_PDF_EXTRACT_SCRIPT = r"""
+import json, shutil, subprocess, sys
+from pathlib import Path
+
+pdf_path = Path(sys.argv[1])
+pages_spec = sys.argv[2]
+
+if not pdf_path.is_file():
+    print(json.dumps({"ok": False, "error": f"Không tìm thấy tệp PDF: {pdf_path}"}))
+    sys.exit(0)
+
+def parse_pages(spec: str, total: int) -> list[int]:
+    spec = (spec or "all").strip().lower()
+    if spec in ("", "all", "*"):
+        return list(range(1, total + 1))
+    out = []
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, _, b = part.partition("-")
+            try:
+                lo, hi = max(1, int(a)), min(total, int(b))
+                out.extend(range(lo, hi + 1))
+            except ValueError:
+                pass
+        else:
+            try:
+                p = int(part)
+                if 1 <= p <= total:
+                    out.append(p)
+            except ValueError:
+                pass
+    return sorted(set(out)) or list(range(1, total + 1))
+
+pages_out = []
+total_pages = 0
+engine = "none"
+
+try:
+    import pdfplumber
+    engine = "pdfplumber"
+    with pdfplumber.open(str(pdf_path)) as pdf:
+        total_pages = len(pdf.pages)
+        selected = parse_pages(pages_spec, total_pages)
+        for pno in selected:
+            page = pdf.pages[pno - 1]
+            text = (page.extract_text() or "").strip()
+            tables_txt = []
+            try:
+                for tbl in page.extract_tables() or []:
+                    rows = [" | ".join((c or "").replace("\n", " ").strip() for c in row) for row in tbl if row]
+                    if rows:
+                        tables_txt.append("\n".join(rows))
+            except Exception:
+                pass
+            combined = text
+            if tables_txt:
+                combined = (combined + "\n[BẢNG]\n" + "\n---\n".join(tables_txt)).strip()
+            pages_out.append({"page": pno, "text": combined})
+except Exception:
+    try:
+        import pypdf
+        engine = "pypdf"
+        reader = pypdf.PdfReader(str(pdf_path))
+        total_pages = len(reader.pages)
+        selected = parse_pages(pages_spec, total_pages)
+        for pno in selected:
+            txt = (reader.pages[pno - 1].extract_text() or "").strip()
+            pages_out.append({"page": pno, "text": txt})
+    except Exception:
+        if shutil.which("pdftotext"):
+            engine = "pdftotext"
+            proc = subprocess.run(["pdftotext", "-layout", str(pdf_path), "-"], capture_output=True, text=True)
+            raw_pages = proc.stdout.split("\x0c")
+            if raw_pages and not raw_pages[-1].strip():
+                raw_pages.pop()
+            total_pages = len(raw_pages)
+            selected = parse_pages(pages_spec, max(1, total_pages))
+            for pno in selected:
+                txt = raw_pages[pno - 1].strip() if pno <= len(raw_pages) else ""
+                pages_out.append({"page": pno, "text": txt})
+
+print(json.dumps({
+    "ok": True,
+    "engine": engine,
+    "total_pages": total_pages,
+    "pages": pages_out,
+}, ensure_ascii=False))
+"""
+
+_PDF_RENDER_SCRIPT = r"""
+import json, shutil, subprocess, sys
+from pathlib import Path
+
+pdf_path = Path(sys.argv[1])
+pages_csv = sys.argv[2]
+out_dir = Path("/tmp/_cr_pdf_renders")
+out_dir.mkdir(parents=True, exist_ok=True)
+stem = pdf_path.stem.replace(" ", "_")
+
+page_nums = [int(x) for x in pages_csv.split(",") if x.strip().isdigit()]
+rendered = []
+
+if shutil.which("pdftoppm"):
+    for pno in page_nums:
+        prefix = out_dir / f"{stem}_p{pno}"
+        proc = subprocess.run(
+            ["pdftoppm", "-png", "-r", "150", "-f", str(pno), "-l", str(pno), "-singlefile", str(pdf_path), str(prefix)],
+            capture_output=True,
+            text=True,
+        )
+        img = Path(f"{prefix}.png")
+        if proc.returncode == 0 and img.is_file():
+            rendered.append({"page": pno, "path": str(img)})
+else:
+    try:
+        import pypdfium2 as pdfium
+        doc = pdfium.PdfDocument(str(pdf_path))
+        for pno in page_nums:
+            if 1 <= pno <= len(doc):
+                bmp = doc[pno - 1].render(scale=2.0)
+                img = out_dir / f"{stem}_p{pno}.png"
+                bmp.to_pil().save(img)
+                rendered.append({"page": pno, "path": str(img)})
+    except Exception as e:
+        print(json.dumps({"ok": False, "error": f"Không có pdftoppm/pypdfium2: {e}"}))
+        sys.exit(0)
+
+print(json.dumps({"ok": True, "rendered": rendered}, ensure_ascii=False))
+"""
+
+
+class DocumentTools:
+    """PDF reading tool with automatic scanned-page Vision fallback."""
+
+    def __init__(
+        self,
+        environment: BaseEnvironment,
+        vision_tools: VisionTools,
+        *,
+        max_output_chars: int = 12000,
+    ) -> None:
+        self.environment = environment
+        self.vision_tools = vision_tools
+        self.max_output_chars = max_output_chars
+
+    async def _run_inline_script(self, script: str, args: list[str], timeout_sec: int = 60) -> dict[str, Any]:
+        encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        quoted_args = " ".join(json.dumps(a) for a in args)
+        cmd = (
+            f"python3 -c \"import base64, sys; "
+            f"exec(base64.b64decode('{encoded}').decode())\" {quoted_args}"
+        )
+        res = await self.environment.exec(cmd, timeout_sec=timeout_sec)
+        if res.return_code != 0 or not (res.stdout or "").strip():
+            return {"ok": False, "error": (res.stderr or res.stdout or f"exit={res.return_code}").strip()[:300]}
+        lines = [line for line in (res.stdout or "").splitlines() if line.strip()]
+        try:
+            return dict(json.loads(lines[-1]))
+        except ValueError as exc:
+            return {"ok": False, "error": f"JSON parse error: {exc}"}
+
+    async def read_pdf(
+        self,
+        path: str,
+        pages: str = "all",
+        use_vision: bool = False,
+        question: str | None = None,
+    ) -> ToolResult:
+        """Read PDF text/tables, escalating to Vision rendering if scanned or visual check needed."""
+        if not path or not path.strip():
+            return ToolResult(tool_name="read_pdf", ok=False, output="Lỗi: thiếu đường dẫn `path`.")
+
+        data = await self._run_inline_script(_PDF_EXTRACT_SCRIPT, [path.strip(), pages or "all"])
+        if not data.get("ok"):
+            return ToolResult(
+                tool_name="read_pdf",
+                ok=False,
+                output=f"Lỗi đọc PDF `{path}`: {data.get('error', 'unknown')}",
+            )
+
+        extracted_pages: list[dict[str, Any]] = list(data.get("pages") or [])
+        total_pages = int(data.get("total_pages") or len(extracted_pages))
+        total_chars = sum(len(str(p.get("text") or "").strip()) for p in extracted_pages)
+
+        needs_vision = use_vision or (total_pages > 0 and total_chars < 30)
+        if not needs_vision:
+            formatted = [f"[PDF: {path} | {total_pages} trang | engine={data.get('engine')}]"]
+            for p in extracted_pages:
+                formatted.append(f"--- Trang {p['page']} ---\n{p.get('text') or '(trống)'}")
+            return ToolResult(
+                tool_name="read_pdf",
+                ok=True,
+                output=truncate_output("\n".join(formatted), self.max_output_chars),
+                metadata={"total_pages": total_pages, "mode": "text"},
+            )
+
+        # Render pages to PNG and inspect via isolated Vision sub-calls
+        selected_nums = [int(p["page"]) for p in extracted_pages][:_MAX_VISION_PAGES]
+        if not selected_nums:
+            selected_nums = list(range(1, min(total_pages, _MAX_VISION_PAGES) + 1))
+
+        render_data = await self._run_inline_script(
+            _PDF_RENDER_SCRIPT,
+            [path.strip(), ",".join(str(n) for n in selected_nums)],
+            timeout_sec=90,
+        )
+        if not render_data.get("ok") or not render_data.get("rendered"):
+            return ToolResult(
+                tool_name="read_pdf",
+                ok=False,
+                output=(
+                    f"PDF `{path}` là file ảnh/scan hoặc cần Vision nhưng không render được trang: "
+                    f"{render_data.get('error', 'no pages rendered')}"
+                ),
+            )
+
+        vision_q = (
+            question.strip()
+            if question and question.strip()
+            else (
+                "Trích xuất đầy đủ và chính xác toàn bộ nội dung chữ, bảng biểu, số liệu, "
+                "điều khoản quy chế, con dấu đỏ, chữ ký và dấu ✓/✗ có trên trang tài liệu này."
+            )
+        )
+
+        sections = [f"[PDF (Vision): {path} | hiển thị {len(render_data['rendered'])}/{total_pages} trang]"]
+        for item in render_data["rendered"]:
+            v_res = await self.vision_tools.inspect_image(
+                path=item["path"],
+                question=f"Trang {item['page']} của {path}: {vision_q}",
+                high_precision=use_vision,
+            )
+            sections.append(f"--- Trang {item['page']} ---\n{v_res.output}")
+
+        if len(extracted_pages) > _MAX_VISION_PAGES:
+            sections.append(
+                f"(Còn các trang sau trang {selected_nums[-1]}; gọi lại read_pdf với tham số `pages` nếu cần.)"
+            )
+
+        return ToolResult(
+            tool_name="read_pdf",
+            ok=True,
+            output=truncate_output("\n".join(sections), self.max_output_chars),
+            metadata={"total_pages": total_pages, "mode": "vision"},
+        )

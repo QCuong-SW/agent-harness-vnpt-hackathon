@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import time
 from typing import Any
@@ -84,6 +86,7 @@ class HarnessOrchestrator:
         *,
         step: int,
         consecutive_errors: int,
+        loop_detected: bool,
         near_deadline: bool,
     ) -> tuple[ModelTier, bool, str | None]:
         """Choose (tier, thinking, reasoning_effort) for the current turn."""
@@ -92,10 +95,22 @@ class HarnessOrchestrator:
         if step == 1:
             # First step: strong planning on V Pro (medium) for accurate rule understanding
             return ModelTier.PRO, False, "medium"
-        if consecutive_errors >= 2:
-            # Escalate to V Pro when stuck on repeated tool/logic errors
+        if consecutive_errors >= 2 or loop_detected:
+            # Escalate to V Pro when stuck on repeated tool/logic errors or identical loops
             return ModelTier.PRO, False, "medium"
         return ModelTier.SWIFT, False, None
+
+    @staticmethod
+    def _calls_signature(tool_calls: list[dict[str, Any]]) -> str:
+        normalized = [
+            (
+                str((c.get("function") or {}).get("name") or ""),
+                str((c.get("function") or {}).get("arguments") or ""),
+            )
+            for c in tool_calls
+        ]
+        raw = json.dumps(normalized, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        return hashlib.sha1(raw).hexdigest()
 
     async def execute(
         self,
@@ -113,6 +128,9 @@ class HarnessOrchestrator:
         consecutive_errors = 0
         deadline_warned = False
         verifier_rounds = 0
+        last_call_sig = ""
+        repeat_call_count = 0
+        loop_detected = False
         effective_max_steps = (
             max(self.config.max_steps, 40)
             if recon.mode != TaskMode.CLI_WEB
@@ -146,8 +164,10 @@ class HarnessOrchestrator:
             tier, thinking, effort = self._select_step_tier(
                 step=step,
                 consecutive_errors=consecutive_errors,
+                loop_detected=loop_detected,
                 near_deadline=near_deadline,
             )
+            loop_detected = False
 
             try:
                 result = await self.router.complete(
@@ -223,6 +243,27 @@ class HarnessOrchestrator:
                 )
 
             consecutive_errors = consecutive_errors + 1 if step_had_error else 0
+
+            # Anti-loop detection: identical tool calls repeated consecutively -> escalate & nudge
+            sig = self._calls_signature(result.tool_calls)
+            if sig == last_call_sig:
+                repeat_call_count += 1
+            else:
+                last_call_sig = sig
+                repeat_call_count = 0
+
+            if repeat_call_count >= 1:
+                loop_detected = True
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "CẢNH BÁO VÒNG LẶP: Bạn vừa gọi lại thao tác giống hệt bước trước. "
+                            "Hãy phân tích nguyên nhân, đổi chiến lược khác (hoặc dùng `run_python` kiểm tra trực tiếp) "
+                            "thay vì lặp lại lệnh cũ."
+                        ),
+                    }
+                )
 
         # Ensure trajectory.json always exists even if loop exited early
         self.recorder.flush()

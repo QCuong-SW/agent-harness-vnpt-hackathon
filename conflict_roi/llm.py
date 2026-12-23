@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -175,7 +176,7 @@ def build_vnpt_request_kwargs(
             eff_max_tokens = max(eff_max_tokens or 8192, 8192)
             kwargs["temperature"] = 1.0 if temperature is None else temperature
         else:
-            eff_max_tokens = eff_max_tokens or 4096
+            eff_max_tokens = eff_max_tokens or 8192
             kwargs["temperature"] = 0.0 if temperature is None else temperature
     else:
         if thinking:
@@ -183,7 +184,7 @@ def build_vnpt_request_kwargs(
             eff_max_tokens = max(eff_max_tokens or 8192, 8192)
             kwargs["temperature"] = 0.7 if temperature is None else temperature
         else:
-            eff_max_tokens = eff_max_tokens or 4096
+            eff_max_tokens = eff_max_tokens or 8192
             kwargs["temperature"] = 0.0 if temperature is None else temperature
 
     kwargs["max_tokens"] = eff_max_tokens
@@ -326,57 +327,66 @@ class VNPTLLMRouter:
                 temperature=temperature,
             )
 
-            try:
-                response = await self.client.chat.completions.create(**req_kwargs)
-                result = self._parse_response(response, candidate_tier, model_id)
-                self.recorder.record(result, tag=tag)
+            max_local_attempts = 2
+            for attempt in range(1, max_local_attempts + 1):
+                try:
+                    response = await self.client.chat.completions.create(**req_kwargs)
+                    result = self._parse_response(response, candidate_tier, model_id)
+                    self.recorder.record(result, tag=tag)
 
-                # Recover from reasoning exhausting max_tokens (PDF section 3.3 note)
-                if (
-                    result.finish_reason == "length"
-                    and not result.content
-                    and not result.tool_calls
-                ):
-                    logger.warning(
-                        "Model %s exhausted max_tokens=%s in reasoning; retrying without thinking",
-                        model_id,
-                        req_kwargs["max_tokens"],
-                    )
-                    retry_kwargs = build_vnpt_request_kwargs(
-                        model=model_id,
-                        tier=candidate_tier,
-                        messages=messages,
-                        tools=tools,
-                        tool_choice=tool_choice,
-                        thinking=False,
-                        reasoning_effort="low" if candidate_tier == ModelTier.PRO else None,
-                        max_tokens=max(req_kwargs["max_tokens"], 12288),
-                        temperature=0.0,
-                    )
-                    response2 = await self.client.chat.completions.create(**retry_kwargs)
-                    result2 = self._parse_response(response2, candidate_tier, model_id)
-                    self.recorder.record(result2, tag=f"{tag}_length_retry")
-                    return result2
+                    # Recover from reasoning exhausting max_tokens (PDF section 3.3 note)
+                    if (
+                        result.finish_reason == "length"
+                        and not result.content
+                        and not result.tool_calls
+                    ):
+                        logger.warning(
+                            "Model %s exhausted max_tokens=%s in reasoning; retrying without thinking",
+                            model_id,
+                            req_kwargs["max_tokens"],
+                        )
+                        retry_kwargs = build_vnpt_request_kwargs(
+                            model=model_id,
+                            tier=candidate_tier,
+                            messages=messages,
+                            tools=tools,
+                            tool_choice=tool_choice,
+                            thinking=False,
+                            reasoning_effort="low" if candidate_tier == ModelTier.PRO else None,
+                            max_tokens=max(req_kwargs["max_tokens"], 12288),
+                            temperature=0.0,
+                        )
+                        response2 = await self.client.chat.completions.create(**retry_kwargs)
+                        result2 = self._parse_response(response2, candidate_tier, model_id)
+                        self.recorder.record(result2, tag=f"{tag}_length_retry")
+                        return result2
 
-                return result
+                    return result
 
-            except BadRequestError as exc:
-                if self._is_context_error(exc):
-                    raise ContextLengthError(str(exc)) from exc
-                raise
-            except APIError as exc:
-                if self._is_context_error(exc):
-                    raise ContextLengthError(str(exc)) from exc
-                if self._is_infra_error(exc):
-                    last_infra_exc = exc
-                    logger.warning(
-                        "Gateway error on %s (%s); backing off before fallback",
-                        model_id,
-                        type(exc).__name__,
-                    )
-                    await asyncio.sleep(2.0)
-                    continue
-                raise
+                except BadRequestError as exc:
+                    if self._is_context_error(exc):
+                        raise ContextLengthError(str(exc)) from exc
+                    raise
+                except APIError as exc:
+                    if self._is_context_error(exc):
+                        raise ContextLengthError(str(exc)) from exc
+                    if self._is_infra_error(exc):
+                        last_infra_exc = exc
+                        is_rate_limit = isinstance(exc, RateLimitError) or getattr(exc, "status_code", None) == 429
+                        delay = (5.0 * attempt + random.uniform(0.5, 2.5)) if is_rate_limit else 2.5
+                        logger.warning(
+                            "Gateway error on %s (%s, attempt %d/%d); sleeping %.1fs",
+                            model_id,
+                            type(exc).__name__,
+                            attempt,
+                            max_local_attempts,
+                            delay,
+                        )
+                        await asyncio.sleep(delay)
+                        if attempt < max_local_attempts and is_rate_limit:
+                            continue
+                        break
+                    raise
 
         if last_infra_exc is not None:
             raise last_infra_exc

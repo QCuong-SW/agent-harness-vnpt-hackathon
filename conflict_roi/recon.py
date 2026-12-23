@@ -82,7 +82,7 @@ def preview_file(p: Path) -> tuple[str, str]:
 root = Path("/app")
 has_session = (root / ".session").is_file()
 has_gui_token = (root / ".gui_token").is_file()
-has_x11 = Path("/tmp/.X11-unix/X99").exists() or os.environ.get("DISPLAY") == ":99"
+has_x11 = Path("/tmp/.X11-unix/X99").exists()
 
 if has_gui_token:
     mode = "http_gui"

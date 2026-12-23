@@ -84,20 +84,29 @@ class HarnessOrchestrator:
     def _select_step_tier(
         self,
         *,
+        mode: TaskMode,
         step: int,
         consecutive_errors: int,
         loop_detected: bool,
+        evidence_just_loaded: bool,
+        force_pro_audit: bool,
         near_deadline: bool,
     ) -> tuple[ModelTier, bool, str | None]:
-        """Choose (tier, thinking, reasoning_effort) for the current turn."""
+        """Choose (tier, thinking, reasoning_effort) for the current turn.
+
+        Data-driven routing:
+        - CLI/Web tasks run primarily on V Pro (low for fast execution, medium when
+          synthesizing PDF/image policies or recovering from errors) -> fewer steps,
+          higher accuracy, zero premature wrong writes, and lower total tokens.
+        - GUI tasks run fast visual loops on V Swift (escalating to V Pro medium
+          on PDF policy synthesis, repeated errors, or loops).
+        """
         if near_deadline:
             return ModelTier.SWIFT, False, None
-        if step == 1:
-            # First step: strong planning on V Pro (medium) for accurate rule understanding
+        if force_pro_audit or evidence_just_loaded or consecutive_errors >= 2 or loop_detected:
             return ModelTier.PRO, False, "medium"
-        if consecutive_errors >= 2 or loop_detected:
-            # Escalate to V Pro when stuck on repeated tool/logic errors or identical loops
-            return ModelTier.PRO, False, "medium"
+        if mode == TaskMode.CLI_WEB:
+            return ModelTier.PRO, False, "low"
         return ModelTier.SWIFT, False, None
 
     @staticmethod
@@ -128,6 +137,9 @@ class HarnessOrchestrator:
         consecutive_errors = 0
         deadline_warned = False
         verifier_rounds = 0
+        force_pro_audit = False
+        evidence_just_loaded = False
+        pro_evidence_budget = 3
         last_call_sig = ""
         repeat_call_count = 0
         loop_detected = False
@@ -162,12 +174,17 @@ class HarnessOrchestrator:
                 messages = self.context_manager.prepare(messages)
 
             tier, thinking, effort = self._select_step_tier(
+                mode=recon.mode,
                 step=step,
                 consecutive_errors=consecutive_errors,
                 loop_detected=loop_detected,
+                evidence_just_loaded=evidence_just_loaded,
+                force_pro_audit=force_pro_audit,
                 near_deadline=near_deadline,
             )
             loop_detected = False
+            evidence_just_loaded = False
+            force_pro_audit = False
 
             try:
                 result = await self.router.complete(
@@ -198,17 +215,19 @@ class HarnessOrchestrator:
             messages.append(result.raw_message)
 
             if not result.tool_calls:
-                # Run Phase 2 Verifier once before accepting completion (if attached & time permits)
+                # Phase 2: Deterministic Gate & Output Contract Verifier (0 LLM tokens)
                 if self.verifier is not None and verifier_rounds < 1 and not near_deadline:
                     verifier_rounds += 1
                     report = await self.verifier.verify(instruction=instruction, recon=recon)
                     if not report.passed:
+                        force_pro_audit = True
                         messages.append(
                             {
                                 "role": "user",
                                 "content": (
                                     report.to_feedback_text()
-                                    + "\nHãy khắc phục toàn bộ vấn đề trên bằng công cụ rồi xác nhận lại."
+                                    + "\nHãy khắc phục toàn bộ vấn đề trên bằng công cụ "
+                                    "(KHÔNG gửi lại email/POST đã thực hiện) rồi xác nhận lại."
                                 ),
                             }
                         )
@@ -216,11 +235,14 @@ class HarnessOrchestrator:
                 break
 
             step_had_error = False
+            called_evidence_tool = False
             for call in result.tool_calls:
                 call_id = str(call.get("id") or "")
                 fn = call.get("function") or {}
                 fn_name = str(fn.get("name") or "")
                 raw_args = fn.get("arguments", "{}")
+                if fn_name in ("read_pdf", "inspect_image"):
+                    called_evidence_tool = True
 
                 tool_res = await self.registry.dispatch(fn_name, raw_args)
                 if not tool_res.ok:
@@ -241,6 +263,10 @@ class HarnessOrchestrator:
                         "content": tool_content,
                     }
                 )
+
+            if called_evidence_tool and pro_evidence_budget > 0:
+                evidence_just_loaded = True
+                pro_evidence_budget -= 1
 
             consecutive_errors = consecutive_errors + 1 if step_had_error else 0
 

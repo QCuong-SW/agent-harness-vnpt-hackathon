@@ -49,6 +49,8 @@ def _extract_reward(res: dict[str, Any]) -> float | None:
     if isinstance(verifier, dict):
         rewards = verifier.get("rewards")
         if isinstance(rewards, dict) and rewards:
+            if isinstance(rewards.get("reward"), (int, float)):
+                return float(rewards["reward"])
             vals = [float(v) for v in rewards.values() if isinstance(v, (int, float))]
             if vals:
                 return sum(vals) / len(vals)

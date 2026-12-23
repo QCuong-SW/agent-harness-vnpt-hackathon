@@ -108,8 +108,8 @@ async def test_loop_detector_escalates_to_pro(tmp_path: Path) -> None:
     )
     await orch.execute(
         instruction="test",
-        recon=ReconReport(mode=TaskMode.CLI_WEB),
+        recon=ReconReport(mode=TaskMode.HTTP_GUI),
         context=AgentContext(),
     )
-    # Step 1 = PRO (planning), Step 2 = SWIFT (repeats same call -> triggers loop!), Step 3 = PRO (escalated!)
-    assert router.tiers_used == [ModelTier.PRO, ModelTier.SWIFT, ModelTier.PRO]
+    # GUI mode: Step 1 = SWIFT, Step 2 = SWIFT (repeats same call -> triggers loop!), Step 3 = PRO (escalated!)
+    assert router.tiers_used == [ModelTier.SWIFT, ModelTier.SWIFT, ModelTier.PRO]

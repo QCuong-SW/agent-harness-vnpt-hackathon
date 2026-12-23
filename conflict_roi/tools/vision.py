@@ -92,9 +92,16 @@ def draw_coordinate_grid(
         if show_grid:
             overlay = Image.new("RGBA", (orig_w, orig_h), (0, 0, 0, 0))
             draw = ImageDraw.Draw(overlay)
-            grid_color = (255, 0, 0, 70)
+            grid_color = (255, 0, 0, 80)
+            sub_grid_color = (0, 140, 255, 45)
             label_bg = (0, 0, 0, 175)
             label_fg = (255, 255, 0, 240)
+
+            half_step = max(25, step // 2)
+            for x in range(half_step, orig_w, step):
+                draw.line([(x, 0), (x, orig_h)], fill=sub_grid_color, width=1)
+            for y in range(half_step, orig_h, step):
+                draw.line([(0, y), (orig_w, y)], fill=sub_grid_color, width=1)
 
             for x in range(0, orig_w, step):
                 draw.line([(x, 0), (x, orig_h)], fill=grid_color, width=1)

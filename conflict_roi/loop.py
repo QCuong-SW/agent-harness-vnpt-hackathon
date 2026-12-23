@@ -94,20 +94,18 @@ class HarnessOrchestrator:
     ) -> tuple[ModelTier, bool, str | None]:
         """Choose (tier, thinking, reasoning_effort) for the current turn.
 
-        Data-driven routing:
-        - CLI/Web tasks run primarily on V Pro (low for fast execution, medium when
-          synthesizing PDF/image policies or recovering from errors) -> fewer steps,
-          higher accuracy, zero premature wrong writes, and lower total tokens.
-        - GUI tasks run fast visual loops on V Swift (escalating to V Pro medium
-          on PDF policy synthesis, repeated errors, or loops).
+        Data-driven routing (verified on live Harbor runs):
+        - V Pro (low) handles routine CLI/Web & GUI steps with vastly superior
+          tool/pixel precision and far fewer wasted turns than V Swift.
+        - Escalates to V Pro (medium) when synthesizing PDF/image policies,
+          recovering from repeated errors, or breaking loops.
+        - Drops to fast V Swift near hard deadline to flush /app/output quickly.
         """
         if near_deadline:
             return ModelTier.SWIFT, False, None
         if force_pro_audit or evidence_just_loaded or consecutive_errors >= 2 or loop_detected:
             return ModelTier.PRO, False, "medium"
-        if mode == TaskMode.CLI_WEB:
-            return ModelTier.PRO, False, "low"
-        return ModelTier.SWIFT, False, None
+        return ModelTier.PRO, False, "low"
 
     @staticmethod
     def _calls_signature(tool_calls: list[dict[str, Any]]) -> str:

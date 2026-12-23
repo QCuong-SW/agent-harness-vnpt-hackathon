@@ -10,6 +10,7 @@ Key token-efficiency principle (VNPT PDF section 3.4):
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import logging
@@ -214,7 +215,7 @@ class VisionTools:
         ]
 
         tier = ModelTier.PRO if high_precision else ModelTier.SWIFT
-        effort = "medium" if high_precision else None
+        effort = "low" if high_precision else None
         result = await self.router.complete(
             tier=tier,
             messages=messages,
@@ -231,4 +232,75 @@ class VisionTools:
             ok=True,
             output=f"{header}\n{answer}",
             metadata={"model": result.model, "width": w, "height": h},
+        )
+
+    async def inspect_images_batch(
+        self,
+        items: list[dict[str, Any] | str],
+        question: str | None = None,
+        high_precision: bool = False,
+    ) -> ToolResult:
+        """Inspect up to 16 container images concurrently (Semaphore(4)) in a single tool turn."""
+        if not items or not isinstance(items, list):
+            return ToolResult(
+                tool_name="inspect_images_batch",
+                ok=False,
+                output="Lỗi: `items` phải là danh sách khác rỗng gồm các đường dẫn ảnh hoặc object `{path, question?, crop?}`.",
+            )
+
+        max_batch = 16
+        capped = items[:max_batch]
+        default_q = (question or "").strip() or (
+            "Trích xuất đầy đủ, chính xác mọi nội dung văn bản, bảng số liệu, mã chứng từ, "
+            "ngày tháng, số tiền, con dấu đỏ, chữ ký và dấu ✓/✗."
+        )
+
+        sem = asyncio.Semaphore(4)
+
+        async def _one(idx: int, entry: dict[str, Any] | str) -> tuple[int, str, ToolResult]:
+            if isinstance(entry, str):
+                img_path = entry.strip()
+                item_q = default_q
+                crop = None
+                item_hp = high_precision
+            elif isinstance(entry, dict):
+                img_path = str(entry.get("path") or "").strip()
+                item_q = str(entry.get("question") or "").strip() or default_q
+                crop = entry.get("crop")
+                item_hp = bool(entry.get("high_precision", high_precision))
+            else:
+                return (
+                    idx,
+                    f"item_{idx}",
+                    ToolResult(tool_name="inspect_image", ok=False, output="Mục không hợp lệ"),
+                )
+
+            async with sem:
+                res = await self.inspect_image(
+                    path=img_path,
+                    question=item_q,
+                    crop=crop,
+                    high_precision=item_hp,
+                )
+                return (idx, img_path or f"item_{idx}", res)
+
+        results = await asyncio.gather(*(_one(i + 1, item) for i, item in enumerate(capped)))
+
+        blocks: list[str] = [f"[inspect_images_batch: {len(results)}/{len(items)} ảnh xử lý song song]"]
+        any_ok = False
+        for idx, img_path, res in results:
+            if res.ok:
+                any_ok = True
+            blocks.append(f"=== [{idx}/{len(results)}] {img_path} ===\n{res.output}")
+
+        if len(items) > max_batch:
+            blocks.append(
+                f"(Đã xử lý {max_batch}/{len(items)} ảnh đầu tiên; hãy gọi tiếp `inspect_images_batch` cho {len(items) - max_batch} ảnh còn lại.)"
+            )
+
+        return ToolResult(
+            tool_name="inspect_images_batch",
+            ok=any_ok,
+            output="\n\n".join(blocks),
+            metadata={"count": len(results), "total_requested": len(items)},
         )

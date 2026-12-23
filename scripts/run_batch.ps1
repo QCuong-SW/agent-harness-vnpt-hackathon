@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Stage 4/5 Production Batch Launcher for Team `conflict rồi` (VNPT AI Hackathon 2026 Track 2).
 .EXAMPLE
@@ -29,6 +29,8 @@ if (-not (Test-Path $Track2Exe)) {
 }
 
 $env:PYTHONPATH = $RepoDir
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
 Push-Location $KitDir
 try {
     switch ($Mode) {

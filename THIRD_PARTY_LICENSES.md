@@ -7,7 +7,7 @@ In accordance with the Intellectual Property & Open-Source compliance rules of *
 | Package | Version Constraint | License | Source |
 |---|---|---|---|
 | `harbor` | `==0.27.0` | Apache-2.0 / Official Track 2 Framework | Provided via VNPT AI Track 2 Starter Kit |
-| `openai` | `>=1.50.0,<3.0.0` | Apache-2.0 | https://github.com/openai/openai-python |
+| `openai` | `>=1.50.0` | Apache-2.0 | https://github.com/openai/openai-python |
 | `pillow` | `>=10.0.0` | MIT-CMU (HPND) | https://github.com/python-pillow/Pillow |
 
 ## Development Dependencies (Not Required at Runtime)

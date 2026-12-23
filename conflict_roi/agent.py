@@ -15,13 +15,17 @@ from conflict_roi.config import HarnessConfig
 from conflict_roi.context import ContextManager
 from conflict_roi.llm import TrajectoryRecorder, VNPTLLMRouter
 from conflict_roi.loop import HarnessOrchestrator
+from conflict_roi.models import TaskMode
 from conflict_roi.recon import run_zero_token_recon
 from conflict_roi.tools import (
     ToolRegistry,
     register_core_shell_tools,
     register_document_and_vision_tools,
+    register_gui_tools,
 )
 from conflict_roi.tools.document import DocumentTools
+from conflict_roi.tools.gui_http import HttpGuiTools
+from conflict_roi.tools.gui_x11 import X11GuiTools
 from conflict_roi.tools.shell import ShellTools
 from conflict_roi.tools.vision import VisionTools
 from conflict_roi.verifier import GateAndOutputVerifier
@@ -98,6 +102,11 @@ class ConflictRoiAgent(BaseAgent):
 
             register_core_shell_tools(registry, shell_tools)
             register_document_and_vision_tools(registry, document_tools, vision_tools)
+
+            if recon.mode == TaskMode.HTTP_GUI:
+                register_gui_tools(registry, HttpGuiTools(environment))
+            elif recon.mode == TaskMode.X11_GUI:
+                register_gui_tools(registry, X11GuiTools(environment))
 
             context_manager = ContextManager(max_gui_images=config.max_gui_images)
             verifier = GateAndOutputVerifier(environment)

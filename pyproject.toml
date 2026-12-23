@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "conflict-roi-harness"
-version = "0.2.0"
+version = "0.3.0"
 description = "Autonomous AI Agent Harness (Harbor 0.27.0) for VNPT AI Hackathon 2026 — Track 2: The Builder"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -40,10 +40,11 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["conflict_roi"]
+known-first-party = ["conflict_roi", "scripts"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 

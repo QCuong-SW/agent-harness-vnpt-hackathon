@@ -137,3 +137,74 @@ def register_core_shell_tools(registry: ToolRegistry, shell_tools: Any) -> None:
         },
         handler=shell_tools.run_shell,
     )
+
+
+def register_document_and_vision_tools(
+    registry: ToolRegistry,
+    document_tools: Any,
+    vision_tools: Any,
+) -> None:
+    """Register Stage 2 multimodal tools (read_pdf + inspect_image)."""
+    registry.register(
+        name="read_pdf",
+        description=(
+            "Đọc nội dung và bảng biểu của tệp PDF trong container. "
+            "Mặc định trích xuất text nhanh; tự động chuyển sang Vision nếu là PDF scan, "
+            "hoặc đặt `use_vision=true` khi cần kiểm tra con dấu đỏ, chữ ký, dấu ✓/✗."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Đường dẫn tuyệt đối tới tệp PDF trong container (vd: /app/files/quy_che.pdf).",
+                },
+                "pages": {
+                    "type": "string",
+                    "description": "Các trang cần đọc: 'all', '1-3', hoặc '1,3,5' (mặc định 'all').",
+                },
+                "use_vision": {
+                    "type": "boolean",
+                    "description": "Bật true nếu cần đọc hình ảnh/con dấu/chữ ký/dấu tích trong PDF.",
+                },
+                "question": {
+                    "type": "string",
+                    "description": "Câu hỏi cụ thể khi đọc bằng Vision (tùy chọn).",
+                },
+            },
+            "required": ["path"],
+        },
+        handler=document_tools.read_pdf,
+    )
+    registry.register(
+        name="inspect_image",
+        description=(
+            "Soi và đọc chính xác tệp ảnh trong container (hóa đơn bán lẻ, phiếu thu viết tay, "
+            "bảng ảnh có dấu ✓/✗, giấy chứng nhận có con dấu đỏ) bằng Vision sub-agent tách biệt ngữ cảnh. "
+            "Hỗ trợ crop vùng cần soi rõ và chế độ `high_precision=true` cho chữ viết tay/số nhỏ."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Đường dẫn tuyệt đối tới tệp ảnh trong container.",
+                },
+                "question": {
+                    "type": "string",
+                    "description": "Yêu cầu trích xuất cụ thể (nêu rõ các trường cần đọc, định dạng JSON/bảng).",
+                },
+                "crop": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "description": "Vùng cắt tùy chọn [x1, y1, x2, y2] (pixel hoặc tỷ lệ 0..1).",
+                },
+                "high_precision": {
+                    "type": "boolean",
+                    "description": "Đặt true với hóa đơn viết tay, chữ nhỏ, hoặc cần soi con dấu/chữ ký kỹ bằng V Pro.",
+                },
+            },
+            "required": ["path", "question"],
+        },
+        handler=vision_tools.inspect_image,
+    )

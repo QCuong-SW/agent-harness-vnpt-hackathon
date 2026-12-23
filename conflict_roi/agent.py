@@ -12,11 +12,19 @@ from harbor.models.agent.context import AgentContext
 
 from conflict_roi import __version__
 from conflict_roi.config import HarnessConfig
+from conflict_roi.context import ContextManager
 from conflict_roi.llm import TrajectoryRecorder, VNPTLLMRouter
 from conflict_roi.loop import HarnessOrchestrator
 from conflict_roi.recon import run_zero_token_recon
-from conflict_roi.tools import ToolRegistry, register_core_shell_tools
+from conflict_roi.tools import (
+    ToolRegistry,
+    register_core_shell_tools,
+    register_document_and_vision_tools,
+)
+from conflict_roi.tools.document import DocumentTools
 from conflict_roi.tools.shell import ShellTools
+from conflict_roi.tools.vision import VisionTools
+from conflict_roi.verifier import GateAndOutputVerifier
 
 logger = logging.getLogger(__name__)
 
@@ -70,13 +78,14 @@ class ConflictRoiAgent(BaseAgent):
             # Phase 0: Zero-Token Reconnaissance & Read-Only Snapshot
             recon = await run_zero_token_recon(environment)
             recorder.set_metadata(
+                version=__version__,
                 mode=recon.mode.value,
                 workdir=recon.workdir,
                 files_found=len(recon.files),
                 baseline_ro_files=len(recon.baseline_hashes),
             )
 
-            # Register tools
+            # Register Stage 1 + Stage 2 Unified Tool Surface
             registry = ToolRegistry()
             shell_tools = ShellTools(
                 environment,
@@ -84,13 +93,22 @@ class ConflictRoiAgent(BaseAgent):
                 shell_timeout_sec=config.shell_timeout_sec,
                 python_timeout_sec=config.python_timeout_sec,
             )
+            vision_tools = VisionTools(environment, router)
+            document_tools = DocumentTools(environment, vision_tools)
+
             register_core_shell_tools(registry, shell_tools)
+            register_document_and_vision_tools(registry, document_tools, vision_tools)
+
+            context_manager = ContextManager(max_gui_images=config.max_gui_images)
+            verifier = GateAndOutputVerifier(environment)
 
             orchestrator = HarnessOrchestrator(
                 config=config,
                 router=router,
                 recorder=recorder,
                 registry=registry,
+                context_manager=context_manager,
+                verifier=verifier,
             )
             await orchestrator.execute(
                 instruction=instruction,

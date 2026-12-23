@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "conflict-roi-harness"
-version = "0.3.0"
+version = "0.4.0"
 description = "Autonomous AI Agent Harness (Harbor 0.27.0) for VNPT AI Hackathon 2026 — Track 2: The Builder"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -54,3 +54,4 @@ strict = false
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
+explicit_package_bases = true

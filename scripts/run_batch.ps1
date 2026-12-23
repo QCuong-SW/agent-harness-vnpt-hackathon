@@ -29,37 +29,41 @@ if (-not (Test-Path $Track2Exe)) {
 }
 
 $env:PYTHONPATH = $RepoDir
-Set-Location $KitDir
-
-switch ($Mode) {
-    "preflight" {
-        & $PyExe (Join-Path $RepoDir "scripts\preflight_check.py") --kit $KitDir --check-docker --live-llm
-        & $Track2Exe doctor
+Push-Location $KitDir
+try {
+    switch ($Mode) {
+        "preflight" {
+            & $PyExe (Join-Path $RepoDir "scripts\preflight_check.py") --kit $KitDir --check-docker --live-llm
+            & $Track2Exe doctor
+        }
+        "examples" {
+            & $Track2Exe run -p tasks/examples --agent-import-path $AgentPath -n $Concurrent --job-name "examples-$BatchId"
+            & $PyExe (Join-Path $RepoDir "scripts\analyze_job.py") (Join-Path $KitDir "jobs\examples-$BatchId")
+        }
+        "examples-k3" {
+            & $Track2Exe run -p tasks/examples --agent-import-path $AgentPath -k 3 -n $Concurrent --job-name "examples-k3-$BatchId"
+            & $PyExe (Join-Path $RepoDir "scripts\analyze_job.py") (Join-Path $KitDir "jobs\examples-k3-$BatchId")
+        }
+        "run" {
+            & $PyExe (Join-Path $RepoDir "scripts\preflight_check.py") --kit $KitDir --check-docker
+            & $Track2Exe batch run --batch-id $BatchId --agent-import-path $AgentPath -n $Concurrent
+            & $PyExe (Join-Path $RepoDir "scripts\analyze_job.py") (Join-Path $KitDir "jobs\$BatchId")
+            & $PyExe (Join-Path $RepoDir "scripts\inspect_trajectory.py") (Join-Path $KitDir "jobs\$BatchId") --env-file (Join-Path $KitDir ".env.team")
+        }
+        "resume" {
+            & $Track2Exe batch resume $BatchId
+            & $PyExe (Join-Path $RepoDir "scripts\analyze_job.py") (Join-Path $KitDir "jobs\$BatchId")
+            & $PyExe (Join-Path $RepoDir "scripts\inspect_trajectory.py") (Join-Path $KitDir "jobs\$BatchId") --env-file (Join-Path $KitDir ".env.team")
+        }
+        "pack" {
+            $JobPath = Join-Path $KitDir "jobs\$BatchId"
+            & $PyExe (Join-Path $RepoDir "scripts\analyze_job.py") $JobPath
+            & $PyExe (Join-Path $RepoDir "scripts\inspect_trajectory.py") $JobPath --env-file (Join-Path $KitDir ".env.team")
+            # Never pass --team (portal binds team `conflict rồi` via logged-in account)
+            & $Track2Exe submit pack $BatchId
+        }
     }
-    "examples" {
-        & $Track2Exe run -p tasks/examples --agent-import-path $AgentPath -n $Concurrent --job-name "examples-$BatchId"
-        & $PyExe (Join-Path $RepoDir "scripts\analyze_job.py") (Join-Path $KitDir "jobs\examples-$BatchId")
-    }
-    "examples-k3" {
-        & $Track2Exe run -p tasks/examples --agent-import-path $AgentPath -k 3 -n $Concurrent --job-name "examples-k3-$BatchId"
-        & $PyExe (Join-Path $RepoDir "scripts\analyze_job.py") (Join-Path $KitDir "jobs\examples-k3-$BatchId")
-    }
-    "run" {
-        & $PyExe (Join-Path $RepoDir "scripts\preflight_check.py") --kit $KitDir --check-docker
-        & $Track2Exe batch run --batch-id $BatchId --agent-import-path $AgentPath -n $Concurrent
-        & $PyExe (Join-Path $RepoDir "scripts\analyze_job.py") (Join-Path $KitDir "jobs\$BatchId")
-        & $PyExe (Join-Path $RepoDir "scripts\inspect_trajectory.py") (Join-Path $KitDir "jobs\$BatchId") --env-file (Join-Path $KitDir ".env.team")
-    }
-    "resume" {
-        & $Track2Exe batch resume $BatchId
-        & $PyExe (Join-Path $RepoDir "scripts\analyze_job.py") (Join-Path $KitDir "jobs\$BatchId")
-        & $PyExe (Join-Path $RepoDir "scripts\inspect_trajectory.py") (Join-Path $KitDir "jobs\$BatchId") --env-file (Join-Path $KitDir ".env.team")
-    }
-    "pack" {
-        $JobPath = Join-Path $KitDir "jobs\$BatchId"
-        & $PyExe (Join-Path $RepoDir "scripts\analyze_job.py") $JobPath
-        & $PyExe (Join-Path $RepoDir "scripts\inspect_trajectory.py") $JobPath --env-file (Join-Path $KitDir ".env.team")
-        # Never pass --team (portal binds team `conflict rồi` via logged-in account)
-        & $Track2Exe submit pack $BatchId
-    }
+}
+finally {
+    Pop-Location
 }

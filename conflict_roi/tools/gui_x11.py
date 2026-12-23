@@ -96,8 +96,16 @@ KEY_MAP = {
     "home": "Home",
     "end": "End",
     "pageup": "Prior",
+    "page_up": "Prior",
     "pagedown": "Next",
+    "page_down": "Next",
 }
+
+def clear_focused_entry() -> tuple[int, str]:
+    # Toolkit-universal single-line field clear (works on Linux Tkinter Emacs-binding, GTK, Qt, X11)
+    run_xdo("key", "--clearmodifiers", "ctrl+a", "BackSpace")
+    run_xdo("key", "--clearmodifiers", "ctrl+slash", "BackSpace")
+    return run_xdo("key", "--clearmodifiers", "End", "shift+Home", "BackSpace", "Home", "shift+End", "Delete")
 
 def normalize_key(raw_key: str) -> str:
     parts = [p.strip() for p in raw_key.replace(" ", "").split("+") if p.strip()]
@@ -143,17 +151,45 @@ for idx, act in enumerate(actions):
         x, y = int(act["x"]), int(act["y"])
         rc, msg = run_xdo("mousemove", "--sync", str(x), str(y), "click", "--repeat", "2", "--delay", "80", "1")
         last_click = [x, y]
+    elif kind == "triple_click":
+        x, y = int(act["x"]), int(act["y"])
+        rc, msg = run_xdo("mousemove", "--sync", str(x), str(y), "click", "--repeat", "3", "--delay", "70", "1")
+        last_click = [x, y]
+    elif kind in ("clear_and_type", "clear"):
+        if "x" in act and "y" in act:
+            x, y = int(act["x"]), int(act["y"])
+            rc, msg = run_xdo("mousemove", "--sync", str(x), str(y), "click", "1")
+            last_click = [x, y]
+            time.sleep(0.08)
+        else:
+            rc, msg = 0, ""
+        if rc == 0:
+            rc, msg = clear_focused_entry()
+            time.sleep(0.05)
+        if rc == 0 and kind == "clear_and_type":
+            text = str(act.get("text", ""))
+            if text:
+                rc, msg = type_utf8(text)
     elif kind == "drag":
-        x1, y1 = int(act.get("x1", act.get("x", 0))), int(act.get("y1", act.get("y", 0)))
-        x2, y2 = int(act["x2"]), int(act["y2"])
+        x1, y1 = int(act.get("x1", act.get("from_x", act.get("x", 0)))), int(act.get("y1", act.get("from_y", act.get("y", 0))))
+        x2, y2 = int(act.get("x2", act.get("to_x", 0))), int(act.get("y2", act.get("to_y", 0)))
         rc, msg = run_xdo("mousemove", "--sync", str(x1), str(y1), "mousedown", "1", "mousemove", "--sync", str(x2), str(y2), "mouseup", "1")
         last_click = [x2, y2]
     elif kind == "type":
         text = str(act.get("text", ""))
         rc, msg = type_utf8(text)
     elif kind == "key":
-        k = normalize_key(str(act.get("key", act.get("keys", ""))))
-        rc, msg = run_xdo("key", "--clearmodifiers", k)
+        raw_k = act.get("key", act.get("keys", ""))
+        if isinstance(raw_k, list):
+            raw_k = "+".join(str(p) for p in raw_k if str(p).strip())
+        k = normalize_key(str(raw_k))
+        if k.lower() == "ctrl+a":
+            # In Linux Tkinter Entry, ctrl+a moves cursor to Home (0) without selecting;
+            # chaining shift+End selects 0..End on Tkinter while keeping 0..End selected on GTK/Qt!
+            run_xdo("key", "--clearmodifiers", "ctrl+a")
+            rc, msg = run_xdo("key", "--clearmodifiers", "shift+End")
+        else:
+            rc, msg = run_xdo("key", "--clearmodifiers", k)
     elif kind == "scroll":
         x = act.get("x")
         y = act.get("y")
@@ -302,11 +338,11 @@ class X11GuiTools:
                 ok=False,
                 output="Lỗi: `actions` phải là danh sách 1–6 thao tác JSON (click, double_click, drag, type, key, scroll, wait).",
             )
-        capped = actions[:6]
+        capped = actions[:8]
         data = await self._run_batch(
             capped,
             take_screenshot=take_screenshot,
-            wait_after_sec=max(0.0, min(float(wait_after_sec), 5.0)),
+            wait_after_sec=max(0.0, min(float(wait_after_sec), 8.0)),
         )
         if isinstance(data.get("last_click"), list) and len(data["last_click"]) == 2:
             self._last_click = (int(data["last_click"][0]), int(data["last_click"][1]))

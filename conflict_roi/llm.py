@@ -1,0 +1,383 @@
+"""Async VNPT AI 3-model router and atomic trajectory recorder.
+
+Strictly complies with VNPT-AI-Hackathon-2026_LLM-API-Integration_v1.0.pdf:
+- Uses AsyncOpenAI with runtime base_url and api_key from Harbor model_connection.
+- V Flash / V Swift thinking controlled via extra_body={"chat_template_kwargs": {"enable_thinking": bool}}.
+- V Pro reasoning controlled via reasoning_effort in {"low", "medium", "xhigh"} or omitted (NEVER minimal/high/max).
+- Enforces max_tokens >= 8192 whenever thinking/reasoning is enabled.
+- Atomically writes self.logs_dir/trajectory.json (with response.id) after every call, redacting API keys.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from openai import (
+    APIConnectionError,
+    APIError,
+    AsyncOpenAI,
+    BadRequestError,
+    InternalServerError,
+    RateLimitError,
+)
+
+from conflict_roi.config import HarnessConfig
+from conflict_roi.models import LLMResult, ModelTier, TokenUsage
+
+logger = logging.getLogger(__name__)
+
+VALID_PRO_EFFORTS = frozenset({"low", "medium", "xhigh"})
+INFRA_ERROR_NAMES = frozenset(
+    {"ServiceUnavailableError", "InternalServerError", "APIConnectionError", "RateLimitError"}
+)
+
+
+class ContextLengthError(RuntimeError):
+    """Raised when the gateway rejects a request due to context length overflow."""
+
+
+class TrajectoryRecorder:
+    """Atomic, secret-redacting writer for Harbor's required agent/trajectory.json."""
+
+    def __init__(self, logs_dir: Path, secrets: list[str] | None = None) -> None:
+        self.logs_dir = Path(logs_dir)
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        self.trajectory_path = self.logs_dir / "trajectory.json"
+        self._secrets = [s for s in (secrets or []) if s and len(s) >= 8]
+        self._steps: list[dict[str, Any]] = []
+        self._totals: dict[str, int] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
+        self._per_model: dict[str, dict[str, int]] = {}
+        self._metadata: dict[str, Any] = {}
+
+    def set_metadata(self, **kwargs: Any) -> None:
+        self._metadata.update(kwargs)
+
+    @property
+    def totals(self) -> dict[str, int]:
+        return dict(self._totals)
+
+    @property
+    def per_model_usage(self) -> dict[str, dict[str, int]]:
+        return {k: dict(v) for k, v in self._per_model.items()}
+
+    def _scrub(self, value: Any) -> Any:
+        if not self._secrets:
+            return value
+        if isinstance(value, str):
+            out = value
+            for secret in self._secrets:
+                if secret in out:
+                    out = out.replace(secret, "[REDACTED]")
+            return out
+        if isinstance(value, list):
+            return [self._scrub(v) for v in value]
+        if isinstance(value, dict):
+            return {k: self._scrub(v) for k, v in value.items()}
+        return value
+
+    def record(self, result: LLMResult, *, tag: str = "main") -> None:
+        """Append one LLM turn and atomically persist trajectory.json."""
+        step_idx = len(self._steps) + 1
+        entry = {
+            "step": step_idx,
+            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+            "tag": tag,
+            "tier": result.tier.value,
+            "model": result.model,
+            "response_id": result.response_id,
+            "finish_reason": result.finish_reason,
+            "usage": {
+                "prompt_tokens": result.usage.prompt_tokens,
+                "completion_tokens": result.usage.completion_tokens,
+                "total_tokens": result.usage.total_tokens,
+            },
+            "content": self._scrub(result.content),
+            "reasoning_content": self._scrub(result.reasoning_content),
+            "tool_calls": self._scrub(result.tool_calls),
+        }
+        self._steps.append(entry)
+
+        self._totals["prompt_tokens"] += result.usage.prompt_tokens
+        self._totals["completion_tokens"] += result.usage.completion_tokens
+        self._totals["total_tokens"] += result.usage.total_tokens
+
+        model_stats = self._per_model.setdefault(
+            result.model,
+            {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0},
+        )
+        model_stats["prompt_tokens"] += result.usage.prompt_tokens
+        model_stats["completion_tokens"] += result.usage.completion_tokens
+        model_stats["total_tokens"] += result.usage.total_tokens
+        model_stats["calls"] += 1
+
+        self.flush()
+
+    def flush(self) -> None:
+        """Atomically write trajectory.json so timeouts never corrupt the file."""
+        payload = {
+            "schema_version": 1,
+            "agent": "conflict_roi",
+            "metadata": self._scrub(self._metadata),
+            "usage": self._totals,
+            "per_model_usage": self._per_model,
+            "steps": self._steps,
+        }
+        tmp_path = self.logs_dir / "trajectory.json.tmp"
+        serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+        for secret in self._secrets:
+            if secret in serialized:
+                serialized = serialized.replace(secret, "[REDACTED]")
+        tmp_path.write_text(serialized, encoding="utf-8")
+        os.replace(tmp_path, self.trajectory_path)
+
+
+def build_vnpt_request_kwargs(
+    *,
+    model: str,
+    tier: ModelTier,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: str | dict[str, Any] | None = None,
+    thinking: bool = False,
+    reasoning_effort: str | None = None,
+    max_tokens: int | None = None,
+    temperature: float | None = None,
+) -> dict[str, Any]:
+    """Build VNPT-compliant Chat Completions kwargs for AsyncOpenAI."""
+    is_pro = tier == ModelTier.PRO or model.endswith("/v-pro") or model == "v-pro"
+
+    eff_max_tokens = max_tokens
+    kwargs: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "stream": False,
+    }
+
+    if is_pro:
+        if reasoning_effort is not None:
+            effort = reasoning_effort.strip().lower()
+            if effort not in VALID_PRO_EFFORTS:
+                raise ValueError(
+                    f"Unsupported V Pro reasoning_effort={reasoning_effort!r}; "
+                    f"must be one of {sorted(VALID_PRO_EFFORTS)} or None"
+                )
+            kwargs["reasoning_effort"] = effort
+            eff_max_tokens = max(eff_max_tokens or 8192, 8192)
+            kwargs["temperature"] = 1.0 if temperature is None else temperature
+        else:
+            eff_max_tokens = eff_max_tokens or 4096
+            kwargs["temperature"] = 0.0 if temperature is None else temperature
+    else:
+        if thinking:
+            kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": True}}
+            eff_max_tokens = max(eff_max_tokens or 8192, 8192)
+            kwargs["temperature"] = 0.7 if temperature is None else temperature
+        else:
+            eff_max_tokens = eff_max_tokens or 4096
+            kwargs["temperature"] = 0.0 if temperature is None else temperature
+
+    kwargs["max_tokens"] = eff_max_tokens
+
+    if tools:
+        kwargs["tools"] = tools
+        kwargs["tool_choice"] = tool_choice or "auto"
+
+    return kwargs
+
+
+class VNPTLLMRouter:
+    """Async OpenAI client wrapper managing 3-tier routing, retries, fallbacks & logging."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        config: HarnessConfig,
+        recorder: TrajectoryRecorder,
+        client: AsyncOpenAI | None = None,
+    ) -> None:
+        self.base_url = base_url
+        self.api_key = api_key
+        self.config = config
+        self.recorder = recorder
+        self.client = client or AsyncOpenAI(
+            base_url=base_url,
+            api_key=api_key,
+            timeout=config.llm_timeout_sec,
+            max_retries=config.llm_max_retries,
+        )
+
+    async def close(self) -> None:
+        await self.client.close()
+
+    @staticmethod
+    def _is_context_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return any(
+            token in msg
+            for token in (
+                "context length",
+                "maximum context",
+                "too many tokens",
+                "token limit",
+                "bad_request",
+                "context_length_exceeded",
+            )
+        )
+
+    @staticmethod
+    def _is_infra_error(exc: Exception) -> bool:
+        return (
+            isinstance(exc, (RateLimitError, InternalServerError, APIConnectionError))
+            or type(exc).__name__ in INFRA_ERROR_NAMES
+            or getattr(exc, "status_code", None) in (429, 502, 503, 504)
+        )
+
+    @staticmethod
+    def _fallback_tiers(tier: ModelTier) -> list[ModelTier]:
+        if tier == ModelTier.PRO:
+            return [ModelTier.PRO, ModelTier.SWIFT, ModelTier.FLASH]
+        if tier == ModelTier.SWIFT:
+            return [ModelTier.SWIFT, ModelTier.FLASH, ModelTier.PRO]
+        return [ModelTier.FLASH, ModelTier.SWIFT]
+
+    def _parse_response(self, response: Any, tier: ModelTier, model: str) -> LLMResult:
+        choice = response.choices[0]
+        msg = choice.message
+        raw_dump = msg.model_dump(exclude_none=True)
+        # Keep assistant message valid for OpenAI replay (remove non-standard fields if needed)
+        replay_msg: dict[str, Any] = {"role": "assistant"}
+        if raw_dump.get("content") is not None:
+            replay_msg["content"] = raw_dump["content"]
+        if raw_dump.get("tool_calls"):
+            replay_msg["tool_calls"] = raw_dump["tool_calls"]
+        if "content" not in replay_msg and "tool_calls" not in replay_msg:
+            replay_msg["content"] = ""
+
+        tool_calls: list[dict[str, Any]] = list(raw_dump.get("tool_calls") or [])
+        reasoning = getattr(msg, "reasoning_content", None) or raw_dump.get("reasoning_content")
+
+        usage_obj = getattr(response, "usage", None)
+        usage = TokenUsage(
+            prompt_tokens=int(getattr(usage_obj, "prompt_tokens", 0) or 0),
+            completion_tokens=int(getattr(usage_obj, "completion_tokens", 0) or 0),
+            total_tokens=int(getattr(usage_obj, "total_tokens", 0) or 0),
+        )
+        return LLMResult(
+            response_id=str(getattr(response, "id", "") or ""),
+            model=str(getattr(response, "model", None) or model),
+            tier=tier,
+            content=msg.content,
+            reasoning_content=reasoning,
+            tool_calls=tool_calls,
+            finish_reason=getattr(choice, "finish_reason", None),
+            usage=usage,
+            raw_message=replay_msg,
+        )
+
+    async def complete(
+        self,
+        *,
+        tier: ModelTier,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
+        thinking: bool = False,
+        reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        tag: str = "main",
+    ) -> LLMResult:
+        """Execute an async completion with automatic length-truncation recovery and tier fallback."""
+        last_infra_exc: Exception | None = None
+        seen_models: set[str] = set()
+
+        for candidate_tier in self._fallback_tiers(tier):
+            model_id = self.config.resolve_model(candidate_tier.value)
+            if model_id in seen_models:
+                continue
+            seen_models.add(model_id)
+
+            eff_thinking = thinking if candidate_tier != ModelTier.PRO else False
+            eff_reasoning = reasoning_effort if candidate_tier == ModelTier.PRO else None
+            if tier == ModelTier.PRO and candidate_tier != ModelTier.PRO and reasoning_effort:
+                eff_thinking = True
+
+            req_kwargs = build_vnpt_request_kwargs(
+                model=model_id,
+                tier=candidate_tier,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                thinking=eff_thinking,
+                reasoning_effort=eff_reasoning,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+
+            try:
+                response = await self.client.chat.completions.create(**req_kwargs)
+                result = self._parse_response(response, candidate_tier, model_id)
+                self.recorder.record(result, tag=tag)
+
+                # Recover from reasoning exhausting max_tokens (PDF section 3.3 note)
+                if (
+                    result.finish_reason == "length"
+                    and not result.content
+                    and not result.tool_calls
+                ):
+                    logger.warning(
+                        "Model %s exhausted max_tokens=%s in reasoning; retrying without thinking",
+                        model_id,
+                        req_kwargs["max_tokens"],
+                    )
+                    retry_kwargs = build_vnpt_request_kwargs(
+                        model=model_id,
+                        tier=candidate_tier,
+                        messages=messages,
+                        tools=tools,
+                        tool_choice=tool_choice,
+                        thinking=False,
+                        reasoning_effort="low" if candidate_tier == ModelTier.PRO else None,
+                        max_tokens=max(req_kwargs["max_tokens"], 12288),
+                        temperature=0.0,
+                    )
+                    response2 = await self.client.chat.completions.create(**retry_kwargs)
+                    result2 = self._parse_response(response2, candidate_tier, model_id)
+                    self.recorder.record(result2, tag=f"{tag}_length_retry")
+                    return result2
+
+                return result
+
+            except BadRequestError as exc:
+                if self._is_context_error(exc):
+                    raise ContextLengthError(str(exc)) from exc
+                raise
+            except APIError as exc:
+                if self._is_context_error(exc):
+                    raise ContextLengthError(str(exc)) from exc
+                if self._is_infra_error(exc):
+                    last_infra_exc = exc
+                    logger.warning(
+                        "Gateway error on %s (%s); backing off before fallback",
+                        model_id,
+                        type(exc).__name__,
+                    )
+                    await asyncio.sleep(2.0)
+                    continue
+                raise
+
+        if last_infra_exc is not None:
+            raise last_infra_exc
+        raise RuntimeError("No VNPT AI models available to serve request")

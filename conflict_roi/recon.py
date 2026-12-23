@@ -1,0 +1,217 @@
+"""Phase 0: Zero-Token container reconnaissance and read-only baseline snapshotting."""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+from typing import Any
+
+from harbor.environments.base import BaseEnvironment
+
+from conflict_roi.models import FileSummary, ReconReport, TaskMode
+
+logger = logging.getLogger(__name__)
+
+# Self-contained recon script executed once inside the container (0 LLM tokens).
+_RECON_SCRIPT = r"""
+import hashlib, json, os, shutil, subprocess
+from pathlib import Path
+
+def sha256_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with p.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def preview_file(p: Path) -> tuple[str, str]:
+    ext = p.suffix.lower()
+    try:
+        if ext in (".txt", ".md", ".json", ".xml", ".env", ".yaml", ".yml", ".ini", ".cfg", ".conf"):
+            text = p.read_text(encoding="utf-8", errors="replace")
+            lines = text.splitlines()
+            head = " | ".join(line.strip() for line in lines[:3] if line.strip())[:180]
+            return ext.lstrip(".") or "text", f"{len(lines)} dòng; đầu: {head}"
+        if ext == ".csv":
+            raw = p.read_bytes()
+            text = raw.decode("utf-8", errors="replace")
+            lines = text.splitlines()
+            header = lines[0][:160] if lines else ""
+            return "csv", f"{len(lines)} dòng; header: {header}"
+        if ext in (".xlsx", ".xls"):
+            try:
+                import openpyxl
+                wb = openpyxl.load_workbook(p, read_only=True, data_only=True)
+                parts = []
+                for name in wb.sheetnames[:4]:
+                    ws = wb[name]
+                    rows = []
+                    for i, row in enumerate(ws.iter_rows(values_only=True)):
+                        if i >= 2:
+                            break
+                        rows.append([str(c)[:25] if c is not None else "" for c in row[:8]])
+                    parts.append(f"{name}:{rows}")
+                wb.close()
+                return "xlsx", "; ".join(parts)[:220]
+            except Exception as e:
+                return "xlsx", f"workbook ({type(e).__name__})"
+        if ext == ".pdf":
+            try:
+                import pypdf
+                reader = pypdf.PdfReader(str(p))
+                first = (reader.pages[0].extract_text() or "").strip().replace("\n", " ")[:180] if reader.pages else ""
+                return "pdf", f"{len(reader.pages)} trang; trích: {first}"
+            except Exception:
+                return "pdf", "PDF (dùng read_pdf)"
+        if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"):
+            try:
+                from PIL import Image
+                with Image.open(p) as im:
+                    return "image", f"{im.width}x{im.height} ({im.mode})"
+            except Exception:
+                return "image", "ảnh (dùng inspect_image)"
+        if ext == ".gz":
+            return "gz", "tệp nén .gz"
+        if ext == ".docx":
+            return "docx", "tài liệu Word .docx"
+        return ext.lstrip(".") or "file", ""
+    except Exception as e:
+        return ext.lstrip(".") or "file", f"err:{type(e).__name__}"
+
+root = Path("/app")
+has_session = (root / ".session").is_file()
+has_gui_token = (root / ".gui_token").is_file()
+has_x11 = Path("/tmp/.X11-unix/X99").exists() or os.environ.get("DISPLAY") == ":99"
+
+if has_gui_token:
+    mode = "http_gui"
+elif has_x11:
+    mode = "x11_gui"
+else:
+    mode = "cli_web"
+
+files = []
+scan_dirs = [
+    root / "files",
+    root / "du_lieu_cu",
+    root / "logs",
+    root / "chia_se",
+    root / "data",
+    root / "backup",
+    root / "backups",
+    root / "config",
+]
+seen = set()
+for base in scan_dirs:
+    if base.is_dir():
+        for p in sorted(base.rglob("*")):
+            if p.is_file():
+                sp = str(p)
+                if sp in seen:
+                    continue
+                seen.add(sp)
+                kind, prev = preview_file(p)
+                files.append({
+                    "path": sp,
+                    "size_bytes": p.stat().st_size,
+                    "kind": kind,
+                    "preview": prev,
+                })
+
+# Also include top-level non-hidden files in /app
+if root.is_dir():
+    for p in sorted(root.iterdir()):
+        if p.is_file() and not p.name.startswith("."):
+            sp = str(p)
+            if sp not in seen:
+                seen.add(sp)
+                kind, prev = preview_file(p)
+                files.append({
+                    "path": sp,
+                    "size_bytes": p.stat().st_size,
+                    "kind": kind,
+                    "preview": prev,
+                })
+
+baseline_hashes = {}
+for ro_dir in (root / "files", root / "du_lieu_cu", root / "logs", root / "chia_se"):
+    if ro_dir.is_dir():
+        for p in sorted(ro_dir.rglob("*")):
+            if p.is_file():
+                try:
+                    baseline_hashes[str(p)] = sha256_file(p)
+                except OSError:
+                    pass
+
+installed = {}
+for bin_name in ("python3", "curl", "pdftotext", "pdftoppm", "xdotool", "import", "libreoffice", "xclip"):
+    installed[bin_name] = shutil.which(bin_name) is not None
+for mod_name in ("openpyxl", "pypdf", "pdfplumber", "PIL", "requests", "bs4", "docx", "pandas", "lxml"):
+    try:
+        __import__(mod_name)
+        installed[f"py:{mod_name}"] = True
+    except Exception:
+        installed[f"py:{mod_name}"] = False
+
+print(json.dumps({
+    "mode": mode,
+    "has_session_cookie": has_session,
+    "has_gui_token": has_gui_token,
+    "has_x11_display": has_x11,
+    "workdir": os.getcwd(),
+    "files": files[:150],
+    "installed_tools": installed,
+    "baseline_hashes": baseline_hashes,
+}, ensure_ascii=False))
+"""
+
+
+async def run_zero_token_recon(environment: BaseEnvironment) -> ReconReport:
+    """Execute Phase 0 reconnaissance inside the task container using zero LLM tokens."""
+    encoded = base64.b64encode(_RECON_SCRIPT.encode("utf-8")).decode("ascii")
+    cmd = f"python3 -c \"import base64; exec(base64.b64decode('{encoded}').decode())\""
+    try:
+        res = await environment.exec(cmd, timeout_sec=30)
+    except Exception as exc:
+        logger.warning("Recon exec failed: %s", exc)
+        return ReconReport(raw_error=f"Recon exec exception: {type(exc).__name__}: {exc}")
+
+    if res.return_code != 0 or not (res.stdout or "").strip():
+        err = (res.stderr or res.stdout or f"exit={res.return_code}").strip()[:400]
+        return ReconReport(raw_error=f"Recon returned code {res.return_code}: {err}")
+
+    try:
+        # Take the last JSON line in case anything printed earlier
+        raw_lines = [line for line in (res.stdout or "").splitlines() if line.strip()]
+        data: dict[str, Any] = json.loads(raw_lines[-1])
+    except (ValueError, IndexError) as exc:
+        return ReconReport(raw_error=f"Recon JSON parse error: {exc}")
+
+    mode_str = data.get("mode", "cli_web")
+    try:
+        mode = TaskMode(mode_str)
+    except ValueError:
+        mode = TaskMode.CLI_WEB
+
+    files = [
+        FileSummary(
+            path=str(item.get("path", "")),
+            size_bytes=int(item.get("size_bytes", 0)),
+            kind=str(item.get("kind", "file")),
+            preview=str(item.get("preview", "")),
+        )
+        for item in data.get("files", [])
+        if isinstance(item, dict)
+    ]
+
+    return ReconReport(
+        mode=mode,
+        has_session_cookie=bool(data.get("has_session_cookie")),
+        has_gui_token=bool(data.get("has_gui_token")),
+        has_x11_display=bool(data.get("has_x11_display")),
+        workdir=str(data.get("workdir") or "/app"),
+        files=files,
+        installed_tools=dict(data.get("installed_tools") or {}),
+        baseline_hashes=dict(data.get("baseline_hashes") or {}),
+    )

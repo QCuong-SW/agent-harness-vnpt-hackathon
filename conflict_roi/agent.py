@@ -26,6 +26,7 @@ from conflict_roi.tools import (
 from conflict_roi.tools.document import DocumentTools
 from conflict_roi.tools.gui_http import HttpGuiTools
 from conflict_roi.tools.gui_x11 import X11GuiTools
+from conflict_roi.tools.helpers import install_container_helpers
 from conflict_roi.tools.shell import ShellTools
 from conflict_roi.tools.vision import VisionTools
 from conflict_roi.verifier import GateAndOutputVerifier
@@ -50,8 +51,9 @@ class ConflictRoiAgent(BaseAgent):
 
     @override
     async def setup(self, environment: BaseEnvironment) -> None:
-        """Prepare /app/output directory inside the container (zero external calls)."""
+        """Prepare /app/output and deterministic /tmp/_cr_helpers.py inside container."""
         await environment.exec("mkdir -p /app/output", timeout_sec=15)
+        await install_container_helpers(environment)
 
     @override
     async def run(

@@ -290,6 +290,7 @@ class VisionTools:
             max_tokens=max_tok,
             temperature=0.0 if effort is None else None,
             tag="vision_subcall",
+            allow_pro_bypass=not high_precision,
         )
         answer = (result.content or "").strip() or "(mô hình không trả về nội dung văn bản)"
         header = f"[inspect_image: {path} ({w}x{h}) via {result.model}]"
@@ -385,6 +386,7 @@ class VisionTools:
             max_tokens=max_tok,
             temperature=0.0 if effort is None else None,
             tag="vision_subcall",
+            allow_pro_bypass=not high_precision,
         )
         answer = (result.content or "").strip() or "(mô hình không trả về nội dung văn bản)"
         err_note = f"\n[Lỗi không tải được: {'; '.join(errors)}]" if errors else ""

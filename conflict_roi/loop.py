@@ -224,6 +224,8 @@ class HarnessOrchestrator:
         context: AgentContext,
     ) -> None:
         start_time = time.monotonic()
+        if hasattr(self.router, "set_task_deadline"):
+            self.router.set_task_deadline(start_time + self.config.task_timeout_sec)
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": build_system_prompt(recon.mode)},
             {"role": "user", "content": build_initial_user_message(instruction, recon)},
@@ -251,11 +253,11 @@ class HarnessOrchestrator:
         for step in range(1, effective_max_steps + 1):
             elapsed = time.monotonic() - start_time
             remaining = self.config.task_timeout_sec - elapsed
-            if remaining <= 22.0:
+            if remaining <= 18.0:
                 logger.warning("Hard timeout imminent (%.1fs left); stopping cleanly", remaining)
                 break
 
-            urgent_flush = remaining <= 50.0
+            urgent_flush = remaining <= 70.0
             near_deadline = elapsed >= self.config.soft_deadline_sec
             if near_deadline and not deadline_warned:
                 deadline_warned = True

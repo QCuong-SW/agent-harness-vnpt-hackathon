@@ -18,7 +18,7 @@ from harbor.environments.base import BaseEnvironment
 
 from conflict_roi.models import ToolResult
 from conflict_roi.tools.gui_http import normalize_gui_actions_input
-from conflict_roi.tools.vision import draw_coordinate_grid
+from conflict_roi.tools.vision import compute_visual_diff_ratio, draw_coordinate_grid
 
 _X11_GUI_BATCH_SCRIPT = r"""
 import base64, json, os, shutil, subprocess, sys, time
@@ -267,6 +267,8 @@ class X11GuiTools:
         self.environment = environment
         self.display = display
         self._last_click: tuple[int, int] | None = None
+        self._last_screenshot_bytes: bytes | None = None
+        self._unchanged_streak: int = 0
 
     async def _run_batch(
         self,
@@ -312,6 +314,8 @@ class X11GuiTools:
                 output=f"Không chụp được màn hình X11 ({self.display}): {data.get('screenshot_error') or 'unknown'}",
             )
         raw_png = base64.b64decode(shot_b64)
+        if crop is None:
+            self._last_screenshot_bytes = raw_png
         data_url, (w, h) = draw_coordinate_grid(
             raw_png,
             step=100,
@@ -359,13 +363,30 @@ class X11GuiTools:
 
         if take_screenshot and shot_b64:
             raw_png = base64.b64decode(shot_b64)
+            has_interactive_action = any(
+                str(a.get("action") or a.get("type") or "").strip().lower() != "wait" for a in capped
+            )
+            diff_note = ""
+            if has_interactive_action and self._last_screenshot_bytes is not None:
+                diff_ratio = compute_visual_diff_ratio(self._last_screenshot_bytes, raw_png)
+                if diff_ratio < 0.0005:
+                    self._unchanged_streak += 1
+                    diff_note = (
+                        f"\n⚠️ [CẢNH BÁO MÀN HÌNH X11 KHÔNG ĐỔI (diff={diff_ratio * 100:.2f}%, lần #{self._unchanged_streak})]: "
+                        "Thao tác vừa rồi KHÔNG tạo ra thay đổi hình ảnh nào! Rất có thể tọa độ click lệch nút, "
+                        "cửa sổ chưa có focus, hoặc vùng cuộn không đúng. Hãy dùng `gui_observe(crop=...)` "
+                        "soi lại tọa độ hoặc click vào tiêu đề/vùng ứng dụng rồi thử lại."
+                    )
+                else:
+                    self._unchanged_streak = 0
+            self._last_screenshot_bytes = raw_png
             image_url, (w, h) = draw_coordinate_grid(
                 raw_png,
                 step=100,
                 last_click=self._last_click,
                 show_grid=show_grid,
             )
-            summary += f"\nẢnh màn hình X11 sau thao tác ({w}x{h}, dấu tròn đỏ = vị trí click gần nhất)."
+            summary += f"\nẢnh màn hình X11 sau thao tác ({w}x{h}, dấu tròn đỏ = vị trí click gần nhất).{diff_note}"
         elif data.get("screenshot_error"):
             summary += f"\nCảnh báo chụp ảnh: {data['screenshot_error']}"
 

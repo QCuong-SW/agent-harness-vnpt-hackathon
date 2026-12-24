@@ -129,23 +129,28 @@ class HarnessOrchestrator:
         loop_detected: bool,
         evidence_just_loaded: bool,
         force_pro_audit: bool,
+        force_xhigh: bool = False,
         near_deadline: bool,
         urgent_flush: bool = False,
     ) -> tuple[ModelTier, bool, str | None]:
         """Choose (tier, thinking, reasoning_effort) for the current turn.
 
-        Data-driven routing (verified on live Harbor b0001 runs):
-        - V Pro (low) handles routine CLI/Web & GUI steps with superior tool/pixel
-          precision and also handles soft-deadline finalization (`470s..550s`) cleanly.
-        - Escalates to V Pro (medium) when synthesizing PDF/image policies,
-          recovering from repeated errors, or breaking loops.
+        Data-driven routing (verified on live Harbor b0001..b0003 runs):
+        - V Pro (low) handles routine CLI/Web & GUI steps fast & accurately and
+          also handles soft-deadline finalization (`470s..550s`).
+        - Escalates to V Pro (medium) when synthesizing initial PDF/image policies
+          (budget=3), recovering from repeated errors (>=2), or breaking loops.
+        - Conditional 1-shot V Pro (xhigh) ONLY on stubborn Verifier round-2+
+          rejections or repeated deadlocks when ample time remains.
         - Drops to fast V Swift ONLY in the final `<50s` emergency window.
         """
         if urgent_flush:
             return ModelTier.SWIFT, False, None
         if near_deadline:
             return ModelTier.PRO, False, "low"
-        if force_pro_audit or evidence_just_loaded or consecutive_errors >= 1 or loop_detected:
+        if force_xhigh:
+            return ModelTier.PRO, False, "xhigh"
+        if force_pro_audit or evidence_just_loaded or consecutive_errors >= 2 or loop_detected:
             return ModelTier.PRO, False, "medium"
         return ModelTier.PRO, False, "low"
 
@@ -227,8 +232,10 @@ class HarnessOrchestrator:
         verifier_rounds = 0
         continuation_nudges = 0
         force_pro_audit = False
+        force_xhigh = False
+        xhigh_budget = 1
         evidence_just_loaded = False
-        pro_evidence_budget = 6
+        pro_evidence_budget = 3
         last_call_sig = ""
         repeat_call_count = 0
         loop_detected = False
@@ -289,12 +296,14 @@ class HarnessOrchestrator:
                 loop_detected=loop_detected,
                 evidence_just_loaded=evidence_just_loaded,
                 force_pro_audit=force_pro_audit,
+                force_xhigh=force_xhigh,
                 near_deadline=near_deadline,
                 urgent_flush=urgent_flush,
             )
             loop_detected = False
             evidence_just_loaded = False
             force_pro_audit = False
+            force_xhigh = False
 
             try:
                 result = await self.router.complete(
@@ -351,6 +360,9 @@ class HarnessOrchestrator:
                     report = await self.verifier.verify(instruction=instruction, recon=recon)
                     if not report.passed:
                         force_pro_audit = True
+                        if verifier_rounds >= 2 and xhigh_budget > 0 and remaining > 180.0:
+                            force_xhigh = True
+                            xhigh_budget -= 1
                         messages.append(
                             {
                                 "role": "user",
@@ -405,6 +417,9 @@ class HarnessOrchestrator:
 
             if repeat_call_count >= 1:
                 loop_detected = True
+                if repeat_call_count >= 2 and xhigh_budget > 0 and remaining > 180.0:
+                    force_xhigh = True
+                    xhigh_budget -= 1
                 messages.append(
                     {
                         "role": "user",

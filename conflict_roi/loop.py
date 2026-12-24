@@ -19,7 +19,9 @@ from conflict_roi.tools import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
-_PARALLEL_READONLY_TOOLS = frozenset({"read_pdf", "inspect_image", "inspect_images_batch"})
+_PARALLEL_READONLY_TOOLS = frozenset(
+    {"read_pdf", "inspect_image", "inspect_images_batch", "analyze_large_text"}
+)
 _MAX_PARALLEL_TOOL_CALLS = 4
 
 _COMPLETION_MARKERS = (

@@ -1,12 +1,12 @@
-# Architecture Blueprint — `conflict_roi` Harness (v1.8.0)
+# Architecture Blueprint — `conflict_roi` Harness (v2.0.0)
 
 ## 1. Design Goals (Aligned with Round 2 70/20/10 Scoring)
 
 | Objective | Weight | Architectural Mechanism |
 |---|---|---|
-| **Accuracy** | 70% | Code-first deterministic execution (`run_python` + `SessionHTTP`), Read-All-Before-Write discipline, Hybrid Digital+Vision PDF reader, HTTP-GUI wire normalizer + X11 Tkinter `clear_and_type`, 2-round Phase 2 deep structural & gate verifier. |
-| **Stability (`pass^3`)** | 20% | Working-memory anti-amnesia note preservation across tool/GUI turns, resilient 3-attempt jittered `429` retention on `v-pro`, early soft-deadline (`470s`) & 3-step-left budget finalization warning, deterministic container helpers (`/tmp/_cr_helpers.py`). |
-| **Token & Speed Efficiency** | 10% | Phase 0 Dynamic Zero-Token Recon (all `/app` subdirs, `/etc/hosts`, SQLite/ZIP/TAR previews), parallel read-only tool dispatch (`asyncio.gather` + `Semaphore(4)`), `inspect_images_batch` (up to 16 images/turn on `v-pro:low`), Sliding Image Window (`max_gui_images=4`), fail-fast `0.01s` modality network guardrails. |
+| **Accuracy** | 70% | Code-first deterministic execution (`run_python` + `SessionHTTP` + Office/VN kit `read_docx_full`/`read_pptx_full`/`read_eml_full`/`decode_legacy_vn`), Read-All-Before-Write discipline, Hybrid Digital+Vision PDF reader (3 pages/call @ `1350px`, `8192` tok), LANCZOS zoomed crop `v-pro (medium)`, HTTP-GUI wire normalizer (`scroll dy in [-10,10]`) + X11 Tkinter `clear_and_type` + 0-token Visual Pixel-Diff Detector, 3-round Phase 2 deep structural/VND-type/gate verifier, conditional 1-shot `v-pro (xhigh)` deadlock recovery. |
+| **Stability (`pass^3`)** | 20% | Working-memory anti-amnesia note preservation + rule-protected `44K` context window (first turn never truncated), mid-work text-only turn guard, resilient 3-attempt jittered `429` retention on `v-pro`, early soft-deadline (`470s`) & 3-step-left budget finalization warning, deterministic container helpers (`/tmp/_cr_helpers.py`). |
+| **Token & Speed Efficiency** | 10% | Phase 0 Dynamic Zero-Token Recon (all `/app` subdirs, `/etc/hosts`, SQLite/ZIP/TAR/DOCX/PPTX/EML previews), isolated 128K `v-flash` `analyze_large_text` tool, parallel read-only tool dispatch + unified `Semaphore(6)`, smart 3-image/call bulk `inspect_images_batch` (even with per-item questions or bulk `n>=6` high-precision), Sliding Image Window (`max_gui_images=4`), fail-fast `0.01s` modality network guardrails. |
 
 ## 2. Execution Lifecycle (`ConflictRoiAgent.run`)
 

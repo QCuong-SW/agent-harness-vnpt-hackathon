@@ -147,7 +147,8 @@ class HarnessOrchestrator:
         - Drops to fast V Swift ONLY in the final `<50s` emergency window.
         """
         if urgent_flush:
-            return ModelTier.SWIFT, False, None
+            # Fast non-thinking V Pro preserves pixel/JSON accuracy in final <50s (auto-falls back to V Swift on 429)
+            return ModelTier.PRO, False, None
         if near_deadline:
             return ModelTier.PRO, False, "low"
         if force_xhigh:

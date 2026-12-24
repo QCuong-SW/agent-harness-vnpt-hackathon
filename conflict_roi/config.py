@@ -66,8 +66,9 @@ class HarnessConfig:
     soft_deadline_sec: float = 470.0
     llm_timeout_sec: float = 45.0
     llm_max_retries: int = 0
-    max_steps: int = 36
-    max_gui_steps: int = 50
+    max_concurrent_llm_calls: int = 4
+    max_steps: int = 45
+    max_gui_steps: int = 55
     max_gui_images: int = 4
     max_stdout_chars: int = 5000
     shell_timeout_sec: int = 60
@@ -86,8 +87,9 @@ class HarnessConfig:
             soft_deadline_sec=soft_deadline,
             llm_timeout_sec=_env_float("CONFLICT_ROI_LLM_TIMEOUT_SEC", 45.0, minimum=10.0),
             llm_max_retries=_env_int("CONFLICT_ROI_LLM_MAX_RETRIES", 0, minimum=0),
-            max_steps=_env_int("CONFLICT_ROI_MAX_STEPS", 36, minimum=1),
-            max_gui_steps=_env_int("CONFLICT_ROI_MAX_GUI_STEPS", 50, minimum=1),
+            max_concurrent_llm_calls=_env_int("CONFLICT_ROI_MAX_CONCURRENT_LLM", 4, minimum=1),
+            max_steps=_env_int("CONFLICT_ROI_MAX_STEPS", 45, minimum=1),
+            max_gui_steps=_env_int("CONFLICT_ROI_MAX_GUI_STEPS", 55, minimum=1),
             max_gui_images=_env_int("CONFLICT_ROI_MAX_GUI_IMAGES", 4, minimum=1),
             max_stdout_chars=_env_int("CONFLICT_ROI_MAX_STDOUT_CHARS", 5000, minimum=500),
             shell_timeout_sec=_env_int("CONFLICT_ROI_SHELL_TIMEOUT_SEC", 60, minimum=5),

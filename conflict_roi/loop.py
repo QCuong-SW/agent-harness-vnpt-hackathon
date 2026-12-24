@@ -22,6 +22,41 @@ logger = logging.getLogger(__name__)
 _PARALLEL_READONLY_TOOLS = frozenset({"read_pdf", "inspect_image", "inspect_images_batch"})
 _MAX_PARALLEL_TOOL_CALLS = 4
 
+_COMPLETION_MARKERS = (
+    "đã hoàn thành",
+    "đã hoàn tất",
+    "hoàn tất",
+    "hoàn thành",
+    "nhiệm vụ hoàn tất",
+    "đã lưu đáp án",
+    "task completed",
+    "completed successfully",
+)
+_CONTINUATION_MARKERS = (
+    "let me ",
+    "let's ",
+    "i will ",
+    "i need to ",
+    "tôi sẽ ",
+    "hãy thử ",
+    "tiếp theo",
+    "retry",
+    "missing in the listing",
+)
+
+
+def is_midwork_text_only_turn(content: str | None) -> bool:
+    """Detect accidental mid-work text-only assistant turns that forgot to emit tool_calls."""
+    text = (content or "").strip()
+    if not text:
+        return True
+    low = text.lower()
+    if any(m in low for m in _COMPLETION_MARKERS):
+        return False
+    if text.startswith("[Ghi chú quan sát]"):
+        return True
+    return any(m in low for m in _CONTINUATION_MARKERS)
+
 
 def _sync_agent_context(
     context: AgentContext,
@@ -110,7 +145,7 @@ class HarnessOrchestrator:
             return ModelTier.SWIFT, False, None
         if near_deadline:
             return ModelTier.PRO, False, "low"
-        if force_pro_audit or evidence_just_loaded or consecutive_errors >= 2 or loop_detected:
+        if force_pro_audit or evidence_just_loaded or consecutive_errors >= 1 or loop_detected:
             return ModelTier.PRO, False, "medium"
         return ModelTier.PRO, False, "low"
 
@@ -190,9 +225,10 @@ class HarnessOrchestrator:
         deadline_warned = False
         step_budget_warned = False
         verifier_rounds = 0
+        continuation_nudges = 0
         force_pro_audit = False
         evidence_just_loaded = False
-        pro_evidence_budget = 3
+        pro_evidence_budget = 6
         last_call_sig = ""
         repeat_call_count = 0
         loop_detected = False
@@ -289,8 +325,28 @@ class HarnessOrchestrator:
             messages.append(result.raw_message)
 
             if not result.tool_calls:
-                # Phase 2: Deterministic Gate & Output Contract Verifier (0 LLM tokens, up to 2 rounds)
-                if self.verifier is not None and verifier_rounds < 2 and not urgent_flush:
+                # Guard against accidental mid-work text-only turns (do NOT burn verifier_rounds!)
+                if (
+                    is_midwork_text_only_turn(result.content)
+                    and continuation_nudges < 5
+                    and not urgent_flush
+                ):
+                    continuation_nudges += 1
+                    logger.info("Mid-work text-only turn detected at step %d; nudging tool call", step)
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "Bạn vừa phản hồi dạng văn bản mà chưa gọi công cụ nào. "
+                                "Hãy lập tức gọi công cụ tiếp theo để hoàn tất nhiệm vụ; chỉ dừng lại "
+                                "sau khi đã ghi đủ tệp `/app/output/` và xác nhận hoàn thành."
+                            ),
+                        }
+                    )
+                    continue
+
+                # Phase 2: Deterministic Gate & Output Contract Verifier (0 LLM tokens, up to 3 rounds)
+                if self.verifier is not None and verifier_rounds < 3 and not urgent_flush:
                     verifier_rounds += 1
                     report = await self.verifier.verify(instruction=instruction, recon=recon)
                     if not report.passed:

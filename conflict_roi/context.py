@@ -65,10 +65,12 @@ class ContextManager:
         self,
         *,
         max_gui_images: int = 4,
+        proactive_shrink_budget: int = 22000,
         soft_token_budget: int = 44000,
         old_tool_output_cap: int = 1200,
     ) -> None:
         self.max_gui_images = max(1, max_gui_images)
+        self.proactive_shrink_budget = max(6000, proactive_shrink_budget)
         self.soft_token_budget = max(8000, soft_token_budget)
         self.old_tool_output_cap = max(300, old_tool_output_cap)
 
@@ -126,9 +128,10 @@ class ContextManager:
         return messages
 
     def prepare(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Apply Sliding Image Window and proactive compression if nearing 64K token ceiling."""
+        """Apply Sliding Image Window and proactive compression to cut prompt tokens & prevent overflow."""
         cleaned = self.prune_images(messages)
-        if self.estimate_total_tokens(cleaned) <= self.soft_token_budget:
+        est = self.estimate_total_tokens(cleaned)
+        if est <= self.proactive_shrink_budget:
             return cleaned
 
         cleaned = self._shrink_old_tool_outputs(cleaned, keep_recent_messages=6)

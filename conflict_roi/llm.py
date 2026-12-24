@@ -250,6 +250,8 @@ class VNPTLLMRouter:
             timeout=config.llm_timeout_sec,
             max_retries=config.llm_max_retries,
         )
+        # Single unified concurrency limiter per trial prevents nested-semaphore 429 storms
+        self._semaphore = asyncio.Semaphore(max(1, config.max_concurrent_llm_calls))
 
     async def close(self) -> None:
         await self.client.close()
@@ -371,7 +373,8 @@ class VNPTLLMRouter:
             rate_limit_schedule = (3.5, 7.5, 12.5)
             for attempt in range(1, max_local_attempts + 1):
                 try:
-                    response = await self.client.chat.completions.create(**req_kwargs)
+                    async with self._semaphore:
+                        response = await self.client.chat.completions.create(**req_kwargs)
                     result = self._parse_response(response, candidate_tier, model_id)
                     self.recorder.record(result, tag=tag)
 
@@ -397,7 +400,8 @@ class VNPTLLMRouter:
                             max_tokens=max(req_kwargs["max_tokens"], 12288),
                             temperature=0.0,
                         )
-                        response2 = await self.client.chat.completions.create(**retry_kwargs)
+                        async with self._semaphore:
+                            response2 = await self.client.chat.completions.create(**retry_kwargs)
                         result2 = self._parse_response(response2, candidate_tier, model_id)
                         self.recorder.record(result2, tag=f"{tag}_length_retry")
                         return result2

@@ -36,11 +36,13 @@ def test_parse_http_gui_keys_and_scroll_dy() -> None:
     assert parse_http_gui_keys("pagedown") == ["Page_Down"]
     assert parse_http_gui_keys("ctrl+-") == ["ctrl", "minus"]
 
-    assert normalize_http_gui_scroll_dy({"direction": "down", "amount": 5}) == 500
-    assert normalize_http_gui_scroll_dy({"direction": "up", "amount": 3}) == -300
-    assert normalize_http_gui_scroll_dy({"dy": 5}) == 500
-    assert normalize_http_gui_scroll_dy({"dy": -4}) == -400
-    assert normalize_http_gui_scroll_dy({"dy": 420}) == 420
+    assert normalize_http_gui_scroll_dy({"direction": "down", "amount": 5}) == 5
+    assert normalize_http_gui_scroll_dy({"direction": "up", "amount": 3}) == -3
+    assert normalize_http_gui_scroll_dy({"dy": 5}) == 5
+    assert normalize_http_gui_scroll_dy({"dy": -4}) == -4
+    assert normalize_http_gui_scroll_dy({"dy": 420}) == 4
+    assert normalize_http_gui_scroll_dy({"dy": -950}) == -10
+    assert normalize_http_gui_scroll_dy({"dy": 0}) == 5
 
 
 async def test_shell_tools_http_gui_isolation_guard_blocks_network_probes_only() -> None:

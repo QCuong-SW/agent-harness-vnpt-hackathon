@@ -121,20 +121,25 @@ def normalize_gui_actions_input(raw_actions: Any) -> list[dict[str, Any]] | None
 
 
 def normalize_http_gui_scroll_dy(act: dict[str, Any]) -> int:
-    """Convert unified scroll specification into realistic browser pixel wheel `dy`."""
+    """Convert unified scroll specification into `gui.local:8000`'s exact non-zero integer `dy` in [-10, 10]."""
     if "dy" in act or "delta_y" in act:
         raw_dy = int(round(float(act.get("dy", act.get("delta_y", 0)))))
         if raw_dy == 0:
-            return 400
-        # Models often pass click-ticks like dy=5 expecting 5 wheel notches (~500px)
-        if abs(raw_dy) <= 25:
-            return raw_dy * 100
-        return raw_dy
+            return 5
+        sign = -1 if raw_dy < 0 else 1
+        mag = abs(raw_dy)
+        # If model passed pixel deltas (e.g. 400px), scale down to wheel ticks in [1, 10]
+        if mag > 10:
+            mag = max(1, min(10, int(round(mag / 100.0)) or 1))
+        return sign * mag
 
-    amt = max(1, int(round(float(act.get("amount", 5)))))
+    amt = int(round(float(act.get("amount", 5))))
+    if amt > 10:
+        amt = max(1, min(10, int(round(amt / 100.0)) or 1))
+    amt = max(1, min(10, amt))
     direction = str(act.get("direction", "down")).strip().lower()
     sign = -1 if direction == "up" else 1
-    return sign * (amt * 100 if amt <= 25 else amt)
+    return sign * amt
 
 
 _HTTP_GUI_BATCH_SCRIPT = r"""
@@ -192,12 +197,19 @@ def compute_dy(act):
     if "dy" in act or "delta_y" in act:
         raw_dy = int(round(float(act.get("dy", act.get("delta_y", 0)))))
         if raw_dy == 0:
-            return 400
-        return raw_dy * 100 if abs(raw_dy) <= 25 else raw_dy
-    amt = max(1, int(round(float(act.get("amount", 5)))))
+            return 5
+        sign = -1 if raw_dy < 0 else 1
+        mag = abs(raw_dy)
+        if mag > 10:
+            mag = max(1, min(10, int(round(mag / 100.0)) or 1))
+        return sign * mag
+    amt = int(round(float(act.get("amount", 5))))
+    if amt > 10:
+        amt = max(1, min(10, int(round(amt / 100.0)) or 1))
+    amt = max(1, min(10, amt))
     direction = str(act.get("direction", "down")).strip().lower()
     sign = -1 if direction == "up" else 1
-    return sign * (amt * 100 if amt <= 25 else amt)
+    return sign * amt
 
 def post_action(payload: dict) -> tuple[int, str]:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")

@@ -77,6 +77,14 @@ def prepare_image_data_url(
             px2 = max(px1 + 1, min(px2, w))
             py2 = max(py1 + 1, min(py2, h))
             rgb = rgb.crop((px1, py1, px2, py2))
+            # Upscale tiny GUI crop regions (table IDs, PDF lines, buttons) for razor-sharp VLM reading
+            cw, ch = rgb.size
+            if max(cw, ch) < 720:
+                up = min(2.5, 720.0 / float(max(1, max(cw, ch))))
+                rgb = rgb.resize(
+                    (max(1, int(cw * up)), max(1, int(ch * up))),
+                    Image.Resampling.LANCZOS,
+                )
             w, h = rgb.size
             # Upscale tiny cropped handwriting/stamp regions for crisp VLM OCR
             if max(w, h) < 640:
@@ -119,8 +127,8 @@ def draw_coordinate_grid(
         if show_grid:
             overlay = Image.new("RGBA", (orig_w, orig_h), (0, 0, 0, 0))
             draw = ImageDraw.Draw(overlay)
-            grid_color = (255, 0, 0, 80)
-            sub_grid_color = (0, 140, 255, 45)
+            grid_color = (255, 0, 0, 55)
+            sub_grid_color = (0, 140, 255, 30)
             label_bg = (0, 0, 0, 175)
             label_fg = (255, 255, 0, 240)
 
@@ -167,6 +175,14 @@ def draw_coordinate_grid(
             px2 = max(px1 + 1, min(px2, orig_w))
             py2 = max(py1 + 1, min(py2, orig_h))
             rgb = rgb.crop((px1, py1, px2, py2))
+            # Upscale tiny GUI crop regions (table IDs, PDF lines, buttons) for razor-sharp VLM reading
+            cw, ch = rgb.size
+            if max(cw, ch) < 720:
+                up = min(2.5, 720.0 / float(max(1, max(cw, ch))))
+                rgb = rgb.resize(
+                    (max(1, int(cw * up)), max(1, int(ch * up))),
+                    Image.Resampling.LANCZOS,
+                )
 
         buf = io.BytesIO()
         rgb.save(buf, format="PNG", optimize=True)

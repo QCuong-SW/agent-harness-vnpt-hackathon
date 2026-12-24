@@ -47,7 +47,8 @@ def test_draw_coordinate_grid_and_crop() -> None:
     assert (ow, oh) == (1280, 720)
     b64 = cropped_url.split(",", 1)[1]
     with Image.open(io.BytesIO(base64.b64decode(b64))) as im:
-        assert im.size == (400, 200)
+        # 400x200 crop is LANCZOS-upscaled to 720x360 (exact 2:1 aspect ratio) for crisp OCR
+        assert im.size == (720, 360)
 
 
 async def test_http_gui_observe_and_batch_act() -> None:

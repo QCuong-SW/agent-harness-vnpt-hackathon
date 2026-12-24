@@ -322,8 +322,8 @@ class DocumentTools:
             )
             sections.append(f"--- Trang {only['page']} (Vision) ---\n{v_res.output}")
         else:
-            # Pack up to 4 rendered PDF pages into a SINGLE multi-image Vision API call (4x faster & 3x fewer tokens)
-            page_chunks = [rendered_items[i : i + 4] for i in range(0, len(rendered_items), 4)]
+            # Pack up to 3 rendered PDF pages per Vision call at crisp 1350px & 8192-token ceiling
+            page_chunks = [rendered_items[i : i + 3] for i in range(0, len(rendered_items), 3)]
 
             async def _inspect_page_chunk(chunk: list[dict[str, Any]]) -> tuple[str, str]:
                 labeled = [(f"Trang {it['page']} ({path})", str(it["path"])) for it in chunk]
@@ -331,7 +331,7 @@ class DocumentTools:
                     labeled,
                     question=vision_q,
                     high_precision=use_vision,
-                    max_side=1300 if use_vision else 1150,
+                    max_side=1350,
                 )
                 label_range = ",".join(str(it["page"]) for it in chunk)
                 return (label_range, g_res.output)

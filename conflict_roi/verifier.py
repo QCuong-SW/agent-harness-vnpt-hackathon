@@ -59,9 +59,33 @@ if out_dir.is_dir():
                     info["valid"] = False
                     info["error"] = "JSON chứa UTF-8 BOM (phải ghi UTF-8 chuẩn không BOM)"
                 else:
+                    import re as _re
                     def _no_nan(val: str) -> None:
                         raise ValueError(f"JSON chứa hằng số không hợp lệ `{val}` (NaN/Infinity)")
-                    json.loads(raw_bytes.decode("utf-8"), parse_constant=_no_nan)
+                    parsed = json.loads(raw_bytes.decode("utf-8"), parse_constant=_no_nan)
+                    if parsed == {}:
+                        info["valid"] = False
+                        info["error"] = "JSON là object rỗng `{}` (chưa ghi dữ liệu kết quả)"
+                    else:
+                        _num_key_re = _re.compile(r"(tong_tien|so_tien|thanh_tien|don_gia|tong_cong|luong|tien_phat|thue_vat|amount|total|price|salary)", _re.I)
+                        _vnd_str_re = _re.compile(r"^\s*-?\d[\d.,\s]*\s*(?:đ|₫|vnd|vnđ)\s*$", _re.I)
+                        _bad_fields = []
+                        def _walk(obj, prefix=""):
+                            if isinstance(obj, dict):
+                                for k, v in obj.items():
+                                    path_k = f"{prefix}.{k}" if prefix else str(k)
+                                    if isinstance(v, str) and _num_key_re.search(str(k)) and _vnd_str_re.match(v):
+                                        _bad_fields.append(f"{path_k}={v!r}")
+                                    elif isinstance(v, (dict, list)) and len(_bad_fields) < 3:
+                                        _walk(v, path_k)
+                            elif isinstance(obj, list):
+                                for idx_i, elem in enumerate(obj[:50]):
+                                    if isinstance(elem, (dict, list)) and len(_bad_fields) < 3:
+                                        _walk(elem, f"{prefix}[{idx_i}]")
+                        _walk(parsed)
+                        if _bad_fields:
+                            info["valid"] = False
+                            info["error"] = "Trường tiền tệ dạng chuỗi chứa đơn vị VND (nên ghi số int/float chuẩn): " + ", ".join(_bad_fields[:3])
             elif ext == ".csv":
                 with p.open("r", encoding="utf-8-sig", newline="") as f:
                     rows = list(csv.reader(f))

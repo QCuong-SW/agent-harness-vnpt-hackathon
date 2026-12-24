@@ -65,14 +65,16 @@ class ContextManager:
         self,
         *,
         max_gui_images: int = 4,
-        proactive_shrink_budget: int = 22000,
-        soft_token_budget: int = 44000,
-        old_tool_output_cap: int = 1200,
+        proactive_shrink_budget: int = 44000,
+        soft_token_budget: int = 48000,
+        old_tool_output_cap: int = 2400,
+        protect_initial_turns: int = 1,
     ) -> None:
         self.max_gui_images = max(1, max_gui_images)
         self.proactive_shrink_budget = max(6000, proactive_shrink_budget)
         self.soft_token_budget = max(8000, soft_token_budget)
         self.old_tool_output_cap = max(300, old_tool_output_cap)
+        self.protect_initial_turns = max(0, protect_initial_turns)
 
     def estimate_total_tokens(self, messages: list[dict[str, Any]]) -> int:
         return sum(estimate_message_tokens(m) for m in messages)
@@ -103,8 +105,15 @@ class ContextManager:
     def _shrink_old_tool_outputs(
         self, messages: list[dict[str, Any]], *, keep_recent_messages: int = 6
     ) -> list[dict[str, Any]]:
-        cutoff = max(2, len(messages) - keep_recent_messages)
-        for idx in range(2, cutoff):
+        # Protect system + initial prompt + first N atomic turns (which hold PDF rules & recon data)
+        start_idx = 2
+        if self.protect_initial_turns > 0 and len(messages) > 2:
+            groups = _group_turns(messages[2:])
+            protected_msgs = sum(len(g) for g in groups[: self.protect_initial_turns])
+            start_idx = 2 + protected_msgs
+
+        cutoff = max(start_idx, len(messages) - keep_recent_messages)
+        for idx in range(start_idx, cutoff):
             msg = messages[idx]
             if msg.get("role") != "tool":
                 continue
@@ -154,17 +163,19 @@ class ContextManager:
 
         head = cleaned[:2]
         groups = _group_turns(cleaned[2:])
-        if len(groups) <= keep_recent_turns:
+        protected_head_turns = min(self.protect_initial_turns, max(0, len(groups) - keep_recent_turns - 1))
+        if len(groups) <= keep_recent_turns + protected_head_turns:
             return cleaned
 
-        dropped_count = len(groups) - keep_recent_turns
+        kept_head_turns = [msg for grp in groups[:protected_head_turns] for msg in grp]
+        dropped_count = len(groups) - keep_recent_turns - protected_head_turns
         kept_tail = [msg for grp in groups[-keep_recent_turns:] for msg in grp]
         notice = {
             "role": "user",
             "content": (
-                f"[Hệ thống nén ngữ cảnh: đã lược bỏ {dropped_count} lượt thực thi cũ để giữ an toàn "
-                "dưới giới hạn token. Hãy tiếp tục từ trạng thái tệp hiện tại trong container và "
-                "hoàn tất kết quả tại `/app/output/`.]"
+                f"[Hệ thống nén ngữ cảnh: đã lược bỏ {dropped_count} lượt thực thi ở giữa để giữ an toàn "
+                "dưới giới hạn token (vẫn giữ nguyên đề bài và quy chế đọc ở lượt đầu). Hãy tiếp tục từ "
+                "trạng thái tệp hiện tại trong container và hoàn tất kết quả tại `/app/output/`.]"
             ),
         }
-        return [*head, notice, *kept_tail]
+        return [*head, *kept_head_turns, notice, *kept_tail]

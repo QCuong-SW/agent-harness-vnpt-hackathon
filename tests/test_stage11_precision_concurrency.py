@@ -148,6 +148,7 @@ def test_context_manager_proactively_shrinks_old_tool_outputs_at_22k() -> None:
         messages.append({"role": "tool", "tool_call_id": f"c{i}", "content": "X" * 3500})
 
     prepared = cm.prepare(messages)
-    # Oldest tool outputs compressed while newest tool output stays full length
-    assert len(prepared[3]["content"]) < 600
+    # First tool turn (regulation/recon at index 3) is PROTECTED, middle tool turn (index 5) is compressed, newest stays full!
+    assert len(prepared[3]["content"]) == 3500
+    assert len(prepared[5]["content"]) < 600
     assert len(prepared[-1]["content"]) == 3500

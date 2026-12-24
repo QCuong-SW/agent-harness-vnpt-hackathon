@@ -14,13 +14,14 @@ import asyncio
 import base64
 import hashlib
 import io
+import json
 import logging
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from harbor.environments.base import BaseEnvironment
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from conflict_roi.llm import VNPTLLMRouter
 from conflict_roi.models import ModelTier, ToolResult
@@ -34,6 +35,22 @@ _VISION_SYSTEM_PROMPT = (
     "phân biệt rõ con dấu đỏ, chữ ký, dấu tích (✓), dấu gạch chéo (✗) hoặc gạch ngang hủy bỏ. "
     "Nếu vùng nào bị mờ hoặc không có thông tin, nói rõ thay vì đoán bừa."
 )
+
+
+def compute_visual_diff_ratio(prev_png: bytes, curr_png: bytes, *, threshold: int = 8) -> float:
+    """Zero-token 160x90 thumbnail pixel-diff ratio in [0.0, 1.0] for GUI stall detection."""
+    try:
+        with Image.open(io.BytesIO(prev_png)) as im1, Image.open(io.BytesIO(curr_png)) as im2:
+            g1 = im1.convert("L").resize((160, 90), Image.Resampling.BILINEAR)
+            g2 = im2.convert("L").resize((160, 90), Image.Resampling.BILINEAR)
+            diff = ImageChops.difference(g1, g2)
+            raw = diff.tobytes()
+            if not raw:
+                return 0.0
+            changed = sum(1 for px in raw if px > threshold)
+            return changed / float(len(raw))
+    except Exception:
+        return 1.0
 
 
 def prepare_image_data_url(
@@ -269,21 +286,25 @@ class VisionTools:
 
     async def inspect_image_group(
         self,
-        entries: list[tuple[str, str]],
+        entries: list[tuple[str, str]] | list[tuple[str, str, str]],
         *,
         question: str,
         high_precision: bool = False,
-        max_side: int = 1200,
+        max_side: int = 1300,
     ) -> ToolResult:
-        """Inspect 1..4 labeled images in a SINGLE multi-image Vision API call (4x faster & 3x fewer tokens)."""
+        """Inspect 1..4 labeled images in a SINGLE multi-image Vision API call (supports per-item questions)."""
         if not entries:
             return ToolResult(tool_name="inspect_image_group", ok=False, output="Lỗi: danh sách ảnh rỗng.")
 
         content_parts: list[dict[str, Any]] = []
         loaded_labels: list[str] = []
+        per_item_prompts: list[str] = []
         errors: list[str] = []
 
-        for label, raw_path in entries:
+        for entry in entries:
+            label = entry[0]
+            raw_path = entry[1]
+            item_q = entry[2].strip() if len(entry) >= 3 and entry[2] else ""
             clean_path = raw_path.strip()
             try:
                 if clean_path.lower().endswith(".pdf"):
@@ -301,9 +322,12 @@ class VisionTools:
 
                 raw_bytes = await self._read_container_bytes(clean_path)
                 data_url, (w, h) = prepare_image_data_url(raw_bytes, max_side=max_side)
-                content_parts.append({"type": "text", "text": f"--- {label} ({w}x{h}) ---"})
+                q_suffix = f" | Câu hỏi riêng: {item_q}" if item_q and item_q != question.strip() else ""
+                content_parts.append({"type": "text", "text": f"--- {label} ({w}x{h}){q_suffix} ---"})
                 content_parts.append({"type": "image_url", "image_url": {"url": data_url}})
                 loaded_labels.append(label)
+                if q_suffix:
+                    per_item_prompts.append(f"- {label}: {item_q}")
             except Exception as exc:
                 errors.append(f"{label}: {exc}")
 
@@ -314,13 +338,17 @@ class VisionTools:
                 output="Lỗi đọc nhóm ảnh: " + "; ".join(errors),
             )
 
+        extra_q_block = ""
+        if per_item_prompts:
+            extra_q_block = "\nYêu cầu riêng cho từng mục:\n" + "\n".join(per_item_prompts) + "\n"
+
         content_parts.append(
             {
                 "type": "text",
                 "text": (
-                    f"Yêu cầu áp dụng riêng cho TỪNG mục ({', '.join(loaded_labels)}). "
-                    "Hãy trình bày kết quả rõ ràng theo từng tiêu đề mục và KHÔNG bỏ sót mục nào:\n"
-                    f"{question.strip()}"
+                    f"Yêu cầu áp dụng đầy đủ cho TỪNG mục ({', '.join(loaded_labels)}). "
+                    "Hãy trình bày kết quả rõ ràng theo từng tiêu đề mục và KHÔNG bỏ sót mục hay con số nào:\n"
+                    f"{question.strip()}{extra_q_block}"
                 ),
             }
         )
@@ -331,7 +359,8 @@ class VisionTools:
         ]
 
         effort = "low" if high_precision else None
-        max_tok = 8192 if high_precision else 4096
+        # Always allocate 8192 tokens for multi-image calls so dense tables/pages never truncate
+        max_tok = 8192
         result = await self.router.complete(
             tier=ModelTier.PRO,
             messages=messages,
@@ -353,12 +382,21 @@ class VisionTools:
 
     async def inspect_images_batch(
         self,
-        items: list[dict[str, Any] | str],
+        items: list[dict[str, Any] | str] | str,
         question: str | None = None,
         high_precision: bool = False,
     ) -> ToolResult:
-        """Inspect up to 16 container images concurrently; packs 3 uniform routine images/call to slash latency."""
-        if not items or not isinstance(items, list):
+        """Inspect up to 16 container images concurrently; smartly packs 3 images/call for bulk batches."""
+        raw_items: Any = items
+        if isinstance(raw_items, str):
+            try:
+                parsed_json = json.loads(raw_items.strip())
+                if isinstance(parsed_json, list):
+                    raw_items = parsed_json
+            except ValueError:
+                raw_items = None
+
+        if not raw_items or not isinstance(raw_items, list):
             return ToolResult(
                 tool_name="inspect_images_batch",
                 ok=False,
@@ -366,7 +404,7 @@ class VisionTools:
             )
 
         max_batch = 16
-        capped = items[:max_batch]
+        capped = raw_items[:max_batch]
         default_q = (question or "").strip() or (
             "Trích xuất đầy đủ, chính xác mọi nội dung văn bản, bảng số liệu, mã chứng từ, "
             "ngày tháng, số tiền, con dấu đỏ, chữ ký và dấu ✓/✗."
@@ -384,14 +422,15 @@ class VisionTools:
                 item_hp = bool(entry.get("high_precision", high_precision))
                 parsed_entries.append((i, img_path, item_q, crop, item_hp))
 
-        # Smart Multi-Image Packing for bulk uniform routine OCR (>= 4 images, no crop, not high_precision)
+        # Smart Multi-Image Packing (3 images/call) whenever:
+        # 1) All entries have valid paths and NO custom crop regions, AND
+        # 2) Either routine OCR (>= 4 images, even with per-item questions!) OR
+        #    large bulk high_precision batches (>= 6 uncropped scanned pages -> V Pro low + 8192 tok).
+        all_packable_paths = all(crop is None and bool(p) for _, p, _, crop, _ in parsed_entries)
+        any_hp = any(hp for _, _, _, _, hp in parsed_entries) or high_precision
         can_pack = (
-            len(parsed_entries) >= 4
-            and not high_precision
-            and all(
-                (not hp and crop is None and item_q == default_q and bool(p))
-                for _, p, item_q, crop, hp in parsed_entries
-            )
+            all_packable_paths
+            and ((len(parsed_entries) >= 4 and not any_hp) or (len(parsed_entries) >= 6))
         )
 
         if can_pack:
@@ -399,36 +438,37 @@ class VisionTools:
             chunks = [parsed_entries[i : i + group_size] for i in range(0, len(parsed_entries), group_size)]
 
             async def _run_chunk(chunk_idx: int, chunk: list[tuple[int, str, str, Any, bool]]) -> tuple[int, ToolResult]:
-                labeled = [(f"[{idx}] {p}", p) for idx, p, _, _, _ in chunk]
+                labeled = [(f"[{idx}] {p}", p, item_q) for idx, p, item_q, _, _ in chunk]
+                chunk_hp = any(hp for _, _, _, _, hp in chunk) or high_precision
                 res = await self.inspect_image_group(
                     labeled,
                     question=default_q,
-                    high_precision=False,
-                    max_side=1200,
+                    high_precision=chunk_hp,
+                    max_side=1350 if chunk_hp else 1280,
                 )
                 return (chunk_idx, res)
 
             chunk_results = await asyncio.gather(*(_run_chunk(ci + 1, ch) for ci, ch in enumerate(chunks)))
             blocks = [
-                f"[inspect_images_batch: {len(parsed_entries)}/{len(items)} ảnh đóng gói thành {len(chunks)} lượt Vision song song]"
+                f"[inspect_images_batch: {len(parsed_entries)}/{len(raw_items)} ảnh đóng gói thành {len(chunks)} lượt Vision song song]"
             ]
             any_ok = False
             for ci, res in chunk_results:
                 if res.ok:
                     any_ok = True
                 blocks.append(f"=== Nhóm {ci}/{len(chunks)} ===\n{res.output}")
-            if len(items) > max_batch:
+            if len(raw_items) > max_batch:
                 blocks.append(
-                    f"(Đã xử lý {max_batch}/{len(items)} ảnh đầu tiên; hãy gọi tiếp `inspect_images_batch` cho {len(items) - max_batch} ảnh còn lại.)"
+                    f"(Đã xử lý {max_batch}/{len(raw_items)} ảnh đầu tiên; hãy gọi tiếp `inspect_images_batch` cho {len(raw_items) - max_batch} ảnh còn lại.)"
                 )
             return ToolResult(
                 tool_name="inspect_images_batch",
                 ok=any_ok,
                 output="\n\n".join(blocks),
-                metadata={"count": len(parsed_entries), "total_requested": len(items), "api_calls": len(chunks)},
+                metadata={"count": len(parsed_entries), "total_requested": len(raw_items), "api_calls": len(chunks)},
             )
 
-        sem = asyncio.Semaphore(4)
+        sem = asyncio.Semaphore(6)
 
         async def _one(entry: tuple[int, str, str, Any, bool]) -> tuple[int, str, ToolResult]:
             idx, img_path, item_q, crop, item_hp = entry
@@ -443,21 +483,21 @@ class VisionTools:
 
         results = await asyncio.gather(*(_one(e) for e in parsed_entries))
 
-        blocks = [f"[inspect_images_batch: {len(results)}/{len(items)} ảnh xử lý song song]"]
+        blocks = [f"[inspect_images_batch: {len(results)}/{len(raw_items)} ảnh xử lý song song]"]
         any_ok = False
         for idx, img_path, res in results:
             if res.ok:
                 any_ok = True
             blocks.append(f"=== [{idx}/{len(results)}] {img_path} ===\n{res.output}")
 
-        if len(items) > max_batch:
+        if len(raw_items) > max_batch:
             blocks.append(
-                f"(Đã xử lý {max_batch}/{len(items)} ảnh đầu tiên; hãy gọi tiếp `inspect_images_batch` cho {len(items) - max_batch} ảnh còn lại.)"
+                f"(Đã xử lý {max_batch}/{len(raw_items)} ảnh đầu tiên; hãy gọi tiếp `inspect_images_batch` cho {len(raw_items) - max_batch} ảnh còn lại.)"
             )
 
         return ToolResult(
             tool_name="inspect_images_batch",
             ok=any_ok,
             output="\n\n".join(blocks),
-            metadata={"count": len(results), "total_requested": len(items), "api_calls": len(results)},
+            metadata={"count": len(results), "total_requested": len(raw_items), "api_calls": len(results)},
         )

@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import random
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -252,6 +253,43 @@ class VNPTLLMRouter:
         )
         # Single unified concurrency limiter per trial prevents nested-semaphore 429 storms
         self._semaphore = asyncio.Semaphore(max(1, config.max_concurrent_llm_calls))
+        # Adaptive V Pro Circuit Breaker & task deadline awareness (Stage 17 Zero-Timeout)
+        self._pro_unhealthy_until: float = 0.0
+        self._pro_consecutive_infra_fails: int = 0
+        self._task_deadline_monotonic: float | None = None
+
+    def set_task_deadline(self, deadline_monotonic: float | None) -> None:
+        """Bind router per-request timeouts to the active trial's hard 600s deadline."""
+        self._task_deadline_monotonic = deadline_monotonic
+
+    def _remaining_sec(self) -> float | None:
+        if self._task_deadline_monotonic is None:
+            return None
+        return max(0.0, self._task_deadline_monotonic - time.monotonic())
+
+    def _compute_request_timeout(
+        self,
+        *,
+        candidate_tier: ModelTier,
+        eff_reasoning: str | None,
+        remaining: float | None,
+        timeout_override: float | None = None,
+    ) -> float:
+        if timeout_override is not None:
+            base = float(timeout_override)
+        elif candidate_tier == ModelTier.PRO:
+            if eff_reasoning in ("medium", "high", "xhigh"):
+                base = max(self.config.llm_timeout_sec, 38.0)
+            else:
+                base = self.config.llm_timeout_sec
+        else:
+            base = min(22.0, self.config.llm_timeout_sec)
+
+        if remaining is not None:
+            if remaining <= 150.0:
+                base = min(base, max(8.0, (remaining - 10.0) * 0.35))
+            base = min(base, max(6.0, remaining - 10.0))
+        return max(6.0, base)
 
     async def close(self) -> None:
         await self.client.close()
@@ -341,20 +379,38 @@ class VNPTLLMRouter:
         max_tokens: int | None = None,
         temperature: float | None = None,
         tag: str = "main",
+        allow_pro_bypass: bool = False,
+        timeout_override: float | None = None,
     ) -> LLMResult:
-        """Execute an async completion with automatic length-truncation recovery and tier fallback."""
+        """Execute an async completion with Zero-Timeout dynamic bounds, fail-fast retry & circuit breaker."""
         last_infra_exc: Exception | None = None
         seen_models: set[str] = set()
 
-        for candidate_tier in self._fallback_tiers(tier):
+        tiers = self._fallback_tiers(tier)
+        if (
+            tier == ModelTier.PRO
+            and time.monotonic() < self._pro_unhealthy_until
+            and (allow_pro_bypass or reasoning_effort in (None, "low"))
+        ):
+            tiers = [ModelTier.SWIFT, ModelTier.PRO, ModelTier.FLASH]
+            logger.info("V Pro circuit breaker active; routing routine %s call via V Swift", tag)
+
+        for candidate_tier in tiers:
             model_id = self.config.resolve_model(candidate_tier.value)
             if model_id in seen_models:
                 continue
             seen_models.add(model_id)
 
+            remaining = self._remaining_sec()
             eff_thinking = thinking if candidate_tier != ModelTier.PRO else False
             eff_reasoning = reasoning_effort if candidate_tier == ModelTier.PRO else None
-            if tier == ModelTier.PRO and candidate_tier != ModelTier.PRO and reasoning_effort:
+            # Never slow down V Swift fallback with thinking=True on routine/near-deadline turns
+            if (
+                tier == ModelTier.PRO
+                and candidate_tier != ModelTier.PRO
+                and reasoning_effort in ("medium", "high", "xhigh")
+                and (remaining is None or remaining > 240.0)
+            ):
                 eff_thinking = True
 
             req_kwargs = build_vnpt_request_kwargs(
@@ -369,12 +425,30 @@ class VNPTLLMRouter:
                 temperature=temperature,
             )
 
-            max_local_attempts = 3 if candidate_tier == ModelTier.PRO else 2
-            rate_limit_schedule = (3.5, 7.5, 12.5)
+            # Fail-fast attempt caps:
+            # - 429 (0.1s response): up to 3 attempts on PRO with short (1.5s, 3.0s) sleeps (=4.5s total)
+            # - APITimeoutError (28s hang): strictly capped at attempt==1 (<=1 retry, 0 retries if <=120s left)
+            max_local_attempts = 1 if (remaining is not None and remaining <= 90.0) else (3 if candidate_tier == ModelTier.PRO else 2)
+            rate_limit_schedule = (1.5, 3.0)
+            pro_infra_failed = False
+
             for attempt in range(1, max_local_attempts + 1):
+                cur_rem = self._remaining_sec()
+                req_timeout = self._compute_request_timeout(
+                    candidate_tier=candidate_tier,
+                    eff_reasoning=eff_reasoning,
+                    remaining=cur_rem,
+                    timeout_override=timeout_override,
+                )
                 try:
                     async with self._semaphore:
-                        response = await self.client.chat.completions.create(**req_kwargs)
+                        response = await self.client.chat.completions.create(
+                            **req_kwargs,
+                            timeout=req_timeout,
+                        )
+                    if candidate_tier == ModelTier.PRO:
+                        self._pro_consecutive_infra_fails = 0
+                        self._pro_unhealthy_until = 0.0
                     result = self._parse_response(response, candidate_tier, model_id)
                     self.recorder.record(result, tag=tag)
 
@@ -400,8 +474,16 @@ class VNPTLLMRouter:
                             max_tokens=max(req_kwargs["max_tokens"], 12288),
                             temperature=0.0,
                         )
+                        retry_timeout = self._compute_request_timeout(
+                            candidate_tier=candidate_tier,
+                            eff_reasoning="low" if candidate_tier == ModelTier.PRO else None,
+                            remaining=self._remaining_sec(),
+                        )
                         async with self._semaphore:
-                            response2 = await self.client.chat.completions.create(**retry_kwargs)
+                            response2 = await self.client.chat.completions.create(
+                                **retry_kwargs,
+                                timeout=retry_timeout,
+                            )
                         result2 = self._parse_response(response2, candidate_tier, model_id)
                         self.recorder.record(result2, tag=f"{tag}_length_retry")
                         return result2
@@ -417,22 +499,56 @@ class VNPTLLMRouter:
                         raise ContextLengthError(str(exc)) from exc
                     if self._is_infra_error(exc):
                         last_infra_exc = exc
+                        pro_infra_failed = candidate_tier == ModelTier.PRO
                         is_rate_limit = isinstance(exc, RateLimitError) or getattr(exc, "status_code", None) == 429
-                        base_wait = rate_limit_schedule[min(attempt - 1, len(rate_limit_schedule) - 1)]
-                        delay = (base_wait + random.uniform(0.4, 2.0)) if is_rate_limit else (2.0 + random.uniform(0.2, 0.8))
+                        rem_now = self._remaining_sec()
+                        # Only retry same model if:
+                        # - 429: attempt < max_local_attempts (at most 2 short sleeps totaling ~4.5s)
+                        # - APITimeoutError / 5xx: at most 1 retry (attempt == 1) AND >120s remaining
+                        will_retry = (
+                            (attempt < max_local_attempts)
+                            if is_rate_limit
+                            else (attempt == 1 and attempt < max_local_attempts and (rem_now is None or rem_now > 120.0))
+                        )
+                        if will_retry:
+                            base_wait = rate_limit_schedule[min(attempt - 1, len(rate_limit_schedule) - 1)]
+                            delay = (
+                                (base_wait + random.uniform(0.2, 0.9))
+                                if is_rate_limit
+                                else (1.0 + random.uniform(0.2, 0.5))
+                            )
+                            logger.warning(
+                                "Gateway error on %s (%s, attempt %d/%d, timeout=%.0fs); sleeping %.1fs",
+                                model_id,
+                                type(exc).__name__,
+                                attempt,
+                                max_local_attempts,
+                                req_timeout,
+                                delay,
+                            )
+                            await asyncio.sleep(delay)
+                            continue
+                        # Zero-sleep immediate switch to fallback tier!
                         logger.warning(
-                            "Gateway error on %s (%s, attempt %d/%d); sleeping %.1fs",
+                            "Gateway error on %s (%s, attempt %d/%d); switching tier immediately",
                             model_id,
                             type(exc).__name__,
                             attempt,
                             max_local_attempts,
-                            delay,
                         )
-                        await asyncio.sleep(delay)
-                        if attempt < max_local_attempts and (is_rate_limit or attempt == 1):
-                            continue
                         break
                     raise
+
+            if pro_infra_failed:
+                self._pro_consecutive_infra_fails += 1
+                rem_after = self._remaining_sec()
+                if self._pro_consecutive_infra_fails >= 2 or (rem_after is not None and rem_after < 240.0):
+                    self._pro_unhealthy_until = time.monotonic() + self.config.pro_cooldown_sec
+                    logger.warning(
+                        "V Pro circuit breaker opened for %.0fs after %d consecutive infra failures",
+                        self.config.pro_cooldown_sec,
+                        self._pro_consecutive_infra_fails,
+                    )
 
         if last_infra_exc is not None:
             raise last_infra_exc

@@ -63,9 +63,10 @@ class HarnessConfig:
     """All tunable runtime knobs for ConflictRoiAgent (loaded from environment)."""
 
     task_timeout_sec: float = 600.0
-    soft_deadline_sec: float = 470.0
-    llm_timeout_sec: float = 45.0
+    soft_deadline_sec: float = 420.0
+    llm_timeout_sec: float = 28.0
     llm_max_retries: int = 0
+    pro_cooldown_sec: float = 45.0
     max_concurrent_llm_calls: int = 3
     max_steps: int = 45
     max_gui_steps: int = 55
@@ -79,14 +80,15 @@ class HarnessConfig:
     @classmethod
     def from_env(cls, fallback_model: str | None = None) -> HarnessConfig:
         task_timeout = _env_float("CONFLICT_ROI_TASK_TIMEOUT_SEC", 600.0, minimum=30.0)
-        soft_deadline = _env_float("CONFLICT_ROI_SOFT_DEADLINE_SEC", 470.0, minimum=20.0)
+        soft_deadline = _env_float("CONFLICT_ROI_SOFT_DEADLINE_SEC", 420.0, minimum=20.0)
         soft_deadline = min(soft_deadline, max(20.0, task_timeout - 20.0))
 
         return cls(
             task_timeout_sec=task_timeout,
             soft_deadline_sec=soft_deadline,
-            llm_timeout_sec=_env_float("CONFLICT_ROI_LLM_TIMEOUT_SEC", 45.0, minimum=10.0),
+            llm_timeout_sec=_env_float("CONFLICT_ROI_LLM_TIMEOUT_SEC", 28.0, minimum=10.0),
             llm_max_retries=_env_int("CONFLICT_ROI_LLM_MAX_RETRIES", 0, minimum=0),
+            pro_cooldown_sec=_env_float("CONFLICT_ROI_PRO_COOLDOWN_SEC", 45.0, minimum=5.0),
             max_concurrent_llm_calls=_env_int("CONFLICT_ROI_MAX_CONCURRENT_LLM", 3, minimum=1),
             max_steps=_env_int("CONFLICT_ROI_MAX_STEPS", 45, minimum=1),
             max_gui_steps=_env_int("CONFLICT_ROI_MAX_GUI_STEPS", 55, minimum=1),

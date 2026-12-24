@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import logging
 import tempfile
@@ -60,6 +61,14 @@ def prepare_image_data_url(
             py2 = max(py1 + 1, min(py2, h))
             rgb = rgb.crop((px1, py1, px2, py2))
             w, h = rgb.size
+            # Upscale tiny cropped handwriting/stamp regions for crisp VLM OCR
+            if max(w, h) < 640:
+                up_scale = min(2.5, 640.0 / float(max(1, max(w, h))))
+                rgb = rgb.resize(
+                    (max(1, int(w * up_scale)), max(1, int(h * up_scale))),
+                    Image.Resampling.LANCZOS,
+                )
+                w, h = rgb.size
 
         longest = max(w, h)
         if longest > max_side:
@@ -192,9 +201,24 @@ class VisionTools:
         if not question or not question.strip():
             return ToolResult(tool_name="inspect_image", ok=False, output="Lỗi: thiếu câu hỏi `question`.")
 
+        clean_path = path.strip()
         try:
-            raw_bytes = await self._read_container_bytes(path.strip())
-            max_side = 1600 if high_precision else 1280
+            # Gracefully handle accidental .pdf paths passed to inspect_image / inspect_images_batch
+            if clean_path.lower().endswith(".pdf"):
+                digest = hashlib.sha1(clean_path.encode("utf-8")).hexdigest()[:10]
+                out_prefix = f"/tmp/_cr_pdf_img_{digest}"
+                safe_pdf = clean_path.replace("\\", "\\\\").replace("'", "\\'")
+                render_cmd = (
+                    f"python3 -c \"import subprocess; "
+                    f"subprocess.run(['pdftoppm','-png','-r','150','-f','1','-l','1','-singlefile','{safe_pdf}','{out_prefix}'], check=True)\""
+                )
+                r = await self.environment.exec(render_cmd, timeout_sec=30)
+                if r.return_code != 0:
+                    raise RuntimeError(f"Không render được trang 1 của PDF `{clean_path}`")
+                clean_path = f"{out_prefix}.png"
+
+            raw_bytes = await self._read_container_bytes(clean_path)
+            max_side = 1600 if high_precision else 1440
             data_url, (w, h) = prepare_image_data_url(raw_bytes, crop=crop, max_side=max_side)
         except Exception as exc:
             return ToolResult(
@@ -214,15 +238,24 @@ class VisionTools:
             },
         ]
 
-        tier = ModelTier.PRO if high_precision else ModelTier.SWIFT
-        effort = "low" if high_precision else None
+        # Flagship V Pro multimodal encoder everywhere:
+        # - Routine OCR: V Pro non-thinking (reasoning_effort=None, temp=0.0, 4096 tokens) -> fast & accurate
+        # - High-precision full image: V Pro (low)
+        # - High-precision zoomed crop (handwriting/stamps): V Pro (medium) -> decisive in 1 shot
+        tier = ModelTier.PRO
+        if high_precision:
+            effort: str | None = "medium" if crop is not None else "low"
+            max_tok = 8192
+        else:
+            effort = None
+            max_tok = 4096
         result = await self.router.complete(
             tier=tier,
             messages=messages,
             thinking=False,
             reasoning_effort=effort,
-            max_tokens=8192 if high_precision else 2048,
-            temperature=0.0,
+            max_tokens=max_tok,
+            temperature=0.0 if effort is None else None,
             tag="vision_subcall",
         )
         answer = (result.content or "").strip() or "(mô hình không trả về nội dung văn bản)"

@@ -472,7 +472,7 @@ class HttpGuiTools:
         self,
         actions: list[dict[str, Any]] | str,
         take_screenshot: bool = True,
-        wait_after_sec: float = 1.0,
+        wait_after_sec: float = 0.7,
         show_grid: bool = True,
     ) -> ToolResult:
         """Execute a batch of 1..8 GUI actions and return the updated gridded screenshot."""

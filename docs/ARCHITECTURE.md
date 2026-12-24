@@ -1,4 +1,4 @@
-# Architecture Blueprint — `conflict_roi` Harness (v1.6.0)
+# Architecture Blueprint — `conflict_roi` Harness (v1.8.0)
 
 ## 1. Design Goals (Aligned with Round 2 70/20/10 Scoring)
 

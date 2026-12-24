@@ -80,6 +80,46 @@ def parse_http_gui_keys(raw: Any) -> list[str]:
     return [_KEY_ALIASES.get(p.lower(), p) for p in parts]
 
 
+def normalize_gui_actions_input(raw_actions: Any) -> list[dict[str, Any]] | None:
+    """Defensively parse & normalize LLM `actions` (handles stringified JSON & `[x, y]` coords)."""
+    parsed: Any = raw_actions
+    if isinstance(raw_actions, str):
+        s = raw_actions.strip()
+        try:
+            parsed = json.loads(s)
+        except ValueError:
+            # Recover malformed string like '[{"type":"click","x":10,"y":20}], "wait_after_sec": 2}'
+            lo = s.find("[")
+            hi = s.rfind("]")
+            if lo != -1 and hi > lo:
+                try:
+                    parsed = json.loads(s[lo : hi + 1])
+                except ValueError:
+                    return None
+            else:
+                return None
+
+    if not isinstance(parsed, list) or not parsed:
+        return None
+
+    cleaned: list[dict[str, Any]] = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        act = dict(item)
+        # Unpack accidental list coordinates: {"x": [1170, 200]} or {"pos": [1170, 200]}
+        for coord_key in ("x", "pos", "point", "coordinate", "coords"):
+            val = act.get(coord_key)
+            if isinstance(val, (list, tuple)) and len(val) == 2:
+                act["x"] = int(round(float(val[0])))
+                act["y"] = int(round(float(val[1])))
+                if coord_key != "x":
+                    act.pop(coord_key, None)
+                break
+        cleaned.append(act)
+    return cleaned or None
+
+
 def normalize_http_gui_scroll_dy(act: dict[str, Any]) -> int:
     """Convert unified scroll specification into realistic browser pixel wheel `dy`."""
     if "dy" in act or "delta_y" in act:
@@ -295,6 +335,9 @@ for idx, act in enumerate(actions):
                 all_ok = False
                 logs.append(f"#{idx+1}: {kind} type LỖI HTTP {t_code}: {t_resp[:200]}")
                 break
+        if kind == "clear_and_type" and act.get("press_enter"):
+            time.sleep(0.06)
+            exec_single_primitive("key", {"keys": ["Return"]})
         logs.append(f"#{idx+1}: {kind} OK")
         time.sleep(0.15)
         continue
@@ -411,19 +454,20 @@ class HttpGuiTools:
 
     async def gui_act(
         self,
-        actions: list[dict[str, Any]],
+        actions: list[dict[str, Any]] | str,
         take_screenshot: bool = True,
         wait_after_sec: float = 1.0,
         show_grid: bool = True,
     ) -> ToolResult:
         """Execute a batch of 1..8 GUI actions and return the updated gridded screenshot."""
-        if not actions or not isinstance(actions, list):
+        normalized = normalize_gui_actions_input(actions)
+        if not normalized:
             return ToolResult(
                 tool_name="gui_act",
                 ok=False,
                 output="Lỗi: `actions` phải là danh sách 1–8 thao tác JSON (click, double_click, triple_click, clear_and_type, drag, type, key, scroll, wait).",
             )
-        capped = actions[:8]
+        capped = normalized[:8]
         data = await self._run_batch(
             capped,
             take_screenshot=take_screenshot,

@@ -24,6 +24,17 @@ logger = logging.getLogger(__name__)
 
 _MAX_VISION_PAGES = 8
 
+
+def page_needs_vision(text: str) -> bool:
+    """Detect whether a single extracted PDF page is scanned, empty, or CID/font-garbled."""
+    cleaned = (text or "").strip()
+    if len(cleaned) < 40:
+        return True
+    if cleaned.count("(cid:") >= 3:
+        return True
+    bad_chars = sum(1 for ch in cleaned if ch == "\ufffd" or (ord(ch) < 32 and ch not in "\n\r\t"))
+    return (bad_chars / max(1, len(cleaned))) > 0.08
+
 _PDF_EXTRACT_SCRIPT = r"""
 import json, shutil, subprocess, sys
 from pathlib import Path
@@ -209,10 +220,19 @@ class DocumentTools:
 
         extracted_pages: list[dict[str, Any]] = list(data.get("pages") or [])
         total_pages = int(data.get("total_pages") or len(extracted_pages))
-        total_chars = sum(len(str(p.get("text") or "").strip()) for p in extracted_pages)
+        scanned_page_nums = [
+            int(p["page"])
+            for p in extracted_pages
+            if page_needs_vision(str(p.get("text") or ""))
+        ]
+        digital_page_nums = [
+            int(p["page"])
+            for p in extracted_pages
+            if not page_needs_vision(str(p.get("text") or ""))
+        ]
 
-        has_digital_text = total_chars >= 80
-        needs_vision = use_vision or (total_pages > 0 and total_chars < 30)
+        has_digital_text = len(digital_page_nums) > 0
+        needs_vision = use_vision or len(scanned_page_nums) > 0
         if not needs_vision:
             formatted = [f"[PDF: {path} | {total_pages} trang | engine={data.get('engine')}]"]
             for p in extracted_pages:
@@ -225,13 +245,15 @@ class DocumentTools:
             )
 
         # Select pages for Vision rendering:
-        # - In hybrid mode (digital text already extracted + use_vision=True) with 'all' on long PDFs,
-        #   prioritize first 2 + last 2 pages where headers, stamps, and signatures reside.
+        # - If use_vision=False and only some pages are scanned/garbled, Vision-OCR ONLY those pages!
+        # - If use_vision=True on a long digital PDF with 'all', prioritize first 2 + last 2 pages.
         all_requested_nums = [int(p["page"]) for p in extracted_pages]
         if not all_requested_nums:
             all_requested_nums = list(range(1, total_pages + 1))
 
-        if has_digital_text and use_vision and (pages or "all").strip().lower() in ("", "all", "*") and len(all_requested_nums) > 4:
+        if not use_vision and scanned_page_nums:
+            selected_nums = scanned_page_nums[:_MAX_VISION_PAGES]
+        elif has_digital_text and use_vision and (pages or "all").strip().lower() in ("", "all", "*") and len(all_requested_nums) > 4:
             selected_nums = sorted(set(all_requested_nums[:2] + all_requested_nums[-2:]))
         else:
             selected_nums = all_requested_nums[:_MAX_VISION_PAGES]
@@ -265,7 +287,7 @@ class DocumentTools:
 
         if question and question.strip():
             vision_q = question.strip()
-        elif has_digital_text:
+        elif has_digital_text and use_vision:
             vision_q = (
                 "Kiểm tra thị giác trang tài liệu này: xác nhận có con dấu đỏ (tên đơn vị trên dấu), "
                 "chữ ký tay, dấu tích (✓), dấu gạch chéo/gạch ngang hủy bỏ (✗), hoặc chữ viết tay bổ sung nào không."
@@ -282,8 +304,9 @@ class DocumentTools:
                 f"[PDF (Hybrid Text + Vision): {path} | {total_pages} trang | engine={data.get('engine')}]"
             )
             for p in extracted_pages:
-                sections.append(f"--- Trang {p['page']} (Văn bản số) ---\n{p.get('text') or '(trống)'}")
-            sections.append("=== KIỂM TRA THỊ GIÁC (CON DẤU / CHỮ KÝ / DẤU TÍCH) ===")
+                if int(p["page"]) in digital_page_nums:
+                    sections.append(f"--- Trang {p['page']} (Văn bản số) ---\n{p.get('text') or '(trống)'}")
+            sections.append("=== KIỂM TRA THỊ GIÁC (TRANG SCAN / CON DẤU / CHỮ KÝ) ===")
         else:
             sections.append(
                 f"[PDF (Vision): {path} | hiển thị {len(render_data['rendered'])}/{total_pages} trang]"

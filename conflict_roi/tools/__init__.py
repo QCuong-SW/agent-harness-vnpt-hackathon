@@ -281,7 +281,7 @@ def register_gui_tools(registry: ToolRegistry, gui_tools: Any) -> None:
             "Thực thi một chuỗi 1–8 thao tác GUI liên tiếp rồi tự động chụp lại màn hình mới kèm lưới tọa độ 100px "
             "(dấu tròn đỏ đánh dấu vị trí click gần nhất). "
             "Các loại thao tác chuẩn: "
-            "{'type':'clear_and_type','x':X,'y':Y,'text':'chuỗi UTF-8 có dấu'} (KHUYÊN DÙNG cho mọi ô nhập liệu để tự xóa sạch nội dung cũ rồi nhập mới), "
+            "{'type':'clear_and_type','x':X,'y':Y,'text':'chuỗi UTF-8','press_enter':false} (KHUYÊN DÙNG cho mọi ô nhập liệu; đặt press_enter=true cho thanh URL/tìm kiếm), "
             "{'type':'click','x':X,'y':Y}, {'type':'double_click','x':X,'y':Y}, {'type':'triple_click','x':X,'y':Y}, "
             "{'type':'drag','x1':X1,'y1':Y1,'x2':X2,'y2':Y2}, "
             "{'type':'type','text':'chuỗi UTF-8 có dấu'}, "

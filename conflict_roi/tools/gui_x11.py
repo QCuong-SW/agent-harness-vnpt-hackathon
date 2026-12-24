@@ -17,6 +17,7 @@ from typing import Any
 from harbor.environments.base import BaseEnvironment
 
 from conflict_roi.models import ToolResult
+from conflict_roi.tools.gui_http import normalize_gui_actions_input
 from conflict_roi.tools.vision import draw_coordinate_grid
 
 _X11_GUI_BATCH_SCRIPT = r"""
@@ -170,6 +171,9 @@ for idx, act in enumerate(actions):
             text = str(act.get("text", ""))
             if text:
                 rc, msg = type_utf8(text)
+            if rc == 0 and act.get("press_enter"):
+                time.sleep(0.05)
+                rc, msg = run_xdo("key", "--clearmodifiers", "Return")
     elif kind == "drag":
         x1, y1 = int(act.get("x1", act.get("from_x", act.get("x", 0)))), int(act.get("y1", act.get("from_y", act.get("y", 0))))
         x2, y2 = int(act.get("x2", act.get("to_x", 0))), int(act.get("y2", act.get("to_y", 0)))
@@ -326,19 +330,20 @@ class X11GuiTools:
 
     async def gui_act(
         self,
-        actions: list[dict[str, Any]],
+        actions: list[dict[str, Any]] | str,
         take_screenshot: bool = True,
         wait_after_sec: float = 0.6,
         show_grid: bool = True,
     ) -> ToolResult:
-        """Execute a batch of 1..6 X11 actions and return the updated gridded screenshot."""
-        if not actions or not isinstance(actions, list):
+        """Execute a batch of 1..8 X11 actions and return the updated gridded screenshot."""
+        normalized = normalize_gui_actions_input(actions)
+        if not normalized:
             return ToolResult(
                 tool_name="gui_act",
                 ok=False,
-                output="Lỗi: `actions` phải là danh sách 1–6 thao tác JSON (click, double_click, drag, type, key, scroll, wait).",
+                output="Lỗi: `actions` phải là danh sách 1–8 thao tác JSON (click, double_click, triple_click, clear_and_type, drag, type, key, scroll, wait).",
             )
-        capped = actions[:8]
+        capped = normalized[:8]
         data = await self._run_batch(
             capped,
             take_screenshot=take_screenshot,

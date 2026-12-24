@@ -101,7 +101,42 @@ def preview_file(p: Path) -> tuple[str, str]:
         if ext == ".gz":
             return "gz", "tệp nén .gz"
         if ext == ".docx":
+            try:
+                import xml.etree.ElementTree as ET
+                with zipfile.ZipFile(p, "r") as zf:
+                    if "word/document.xml" in zf.namelist():
+                        root_xml = ET.fromstring(zf.read("word/document.xml"))
+                        paras = [
+                            "".join(t.text or "" for t in el.iter() if t.tag.endswith("}t")).strip()
+                            for el in root_xml.iter()
+                            if el.tag.endswith("}p")
+                        ]
+                        paras = [x for x in paras if x]
+                        tbls = sum(1 for el in root_xml.iter() if el.tag.endswith("}tbl"))
+                        head = " | ".join(paras[:3])[:160]
+                        return "docx", f"{len(paras)} đoạn, {tbls} bảng; đầu: {head}"
+            except Exception:
+                pass
             return "docx", "tài liệu Word .docx"
+        if ext == ".pptx":
+            try:
+                import xml.etree.ElementTree as ET
+                with zipfile.ZipFile(p, "r") as zf:
+                    slides = sorted(n for n in zf.namelist() if n.startswith("ppt/slides/slide") and n.endswith(".xml"))
+                    first_txt = ""
+                    if slides:
+                        r0 = ET.fromstring(zf.read(slides[0]))
+                        first_txt = " | ".join(t.text.strip() for t in r0.iter() if t.tag.endswith("}t") and t.text and t.text.strip())[:140]
+                    return "pptx", f"{len(slides)} slide; slide 1: {first_txt}"
+            except Exception:
+                return "pptx", "bài trình chiếu .pptx"
+        if ext == ".eml":
+            try:
+                import email, email.policy
+                m = email.message_from_bytes(p.read_bytes(), policy=email.policy.default)
+                return "eml", f"From={m.get('From','')}; Subject={m.get('Subject','')}; Date={m.get('Date','')}"[:180]
+            except Exception:
+                return "eml", "thư điện tử .eml"
         return ext.lstrip(".") or "file", ""
     except Exception as e:
         return ext.lstrip(".") or "file", f"err:{type(e).__name__}"

@@ -248,6 +248,32 @@ def register_document_and_vision_tools(
         },
         handler=vision_tools.inspect_images_batch,
     )
+    registry.register(
+        name="analyze_large_text",
+        description=(
+            "Đọc và trích xuất thông tin từ tệp văn bản/log/HTML/CSV/JSON/GZ/DOCX/PPTX/EML dung lượng lớn "
+            "(tới 240,000 ký tự) bằng V Flash 128K tách biệt ngữ cảnh, không làm phình cửa sổ token chính."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Đường dẫn tuyệt đối tới tệp trong container.",
+                },
+                "question": {
+                    "type": "string",
+                    "description": "Yêu cầu trích xuất cụ thể (mã lỗi, bản ghi, trường JSON, tổng hợp).",
+                },
+                "max_chars": {
+                    "type": "integer",
+                    "description": "Số ký tự tối đa đọc vào (mặc định 240000).",
+                },
+            },
+            "required": ["path", "question"],
+        },
+        handler=document_tools.analyze_large_text,
+    )
 
 
 def register_gui_tools(registry: ToolRegistry, gui_tools: Any) -> None:

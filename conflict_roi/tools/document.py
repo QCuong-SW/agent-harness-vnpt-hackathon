@@ -16,7 +16,7 @@ from typing import Any
 
 from harbor.environments.base import BaseEnvironment
 
-from conflict_roi.models import ToolResult
+from conflict_roi.models import ModelTier, ToolResult
 from conflict_roi.tools.shell import truncate_output
 from conflict_roi.tools.vision import VisionTools
 
@@ -166,6 +166,65 @@ else:
         sys.exit(0)
 
 print(json.dumps({"ok": True, "rendered": rendered}, ensure_ascii=False))
+"""
+
+
+_LARGE_TEXT_READ_SCRIPT = r"""
+import email, email.policy, gzip, json, sys, xml.etree.ElementTree as ET, zipfile
+from pathlib import Path
+
+p = Path(sys.argv[1])
+max_chars = int(sys.argv[2])
+
+if not p.is_file():
+    print(json.dumps({"ok": False, "error": f"Không tìm thấy tệp: {p}"}, ensure_ascii=False))
+    sys.exit(0)
+
+ext = p.suffix.lower()
+try:
+    if ext == ".gz":
+        with gzip.open(p, "rt", encoding="utf-8", errors="replace") as f:
+            text = f.read(max_chars + 1)
+    elif ext == ".docx":
+        parts = []
+        with zipfile.ZipFile(p, "r") as zf:
+            if "word/document.xml" in zf.namelist():
+                root = ET.fromstring(zf.read("word/document.xml"))
+                for elem in root.iter():
+                    if elem.tag.endswith("}p"):
+                        line = "".join(t.text or "" for t in elem.iter() if t.tag.endswith("}t")).strip()
+                        if line:
+                            parts.append(line)
+        text = "\n".join(parts)
+    elif ext == ".pptx":
+        parts = []
+        with zipfile.ZipFile(p, "r") as zf:
+            slides = sorted(n for n in zf.namelist() if n.startswith("ppt/slides/slide") and n.endswith(".xml"))
+            for idx, sn in enumerate(slides, 1):
+                root = ET.fromstring(zf.read(sn))
+                lines = [t.text.strip() for t in root.iter() if t.tag.endswith("}t") and t.text and t.text.strip()]
+                parts.append(f"=== Slide {idx} ===\n" + "\n".join(lines))
+        text = "\n\n".join(parts)
+    elif ext == ".eml":
+        msg = email.message_from_bytes(p.read_bytes(), policy=email.policy.default)
+        hdr = f"From: {msg.get('From','')}\nTo: {msg.get('To','')}\nDate: {msg.get('Date','')}\nSubject: {msg.get('Subject','')}\n\n"
+        body_parts = []
+        if msg.is_multipart():
+            for part in msg.walk():
+                if part.get_content_type() == "text/plain" and not part.get_filename():
+                    body_parts.append(str(part.get_content()))
+        else:
+            body_parts.append(str(msg.get_content()))
+        text = hdr + "\n".join(body_parts)
+    else:
+        text = p.read_text(encoding="utf-8", errors="replace")
+    truncated = len(text) > max_chars
+    if truncated:
+        half = max_chars // 2
+        text = text[:half] + f"\n\n... [ĐÃ CẮT BỚT GIỮA TỆP — tổng {len(text)} ký tự] ...\n\n" + text[-half:]
+    print(json.dumps({"ok": True, "chars": len(text), "truncated": truncated, "text": text}, ensure_ascii=False))
+except Exception as e:
+    print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}, ensure_ascii=False))
 """
 
 
@@ -350,4 +409,64 @@ class DocumentTools:
             ok=True,
             output=truncate_output("\n".join(sections), self.max_output_chars),
             metadata={"total_pages": total_pages, "mode": "hybrid" if has_digital_text else "vision"},
+        )
+
+    async def analyze_large_text(
+        self,
+        path: str,
+        question: str,
+        max_chars: int = 240000,
+    ) -> ToolResult:
+        """Analyze a huge text/log/HTML/CSV/JSON/GZ/DOCX/PPTX/EML file using isolated 128K V Flash."""
+        if not path or not path.strip():
+            return ToolResult(tool_name="analyze_large_text", ok=False, output="Lỗi: thiếu đường dẫn `path`.")
+        if not question or not question.strip():
+            return ToolResult(tool_name="analyze_large_text", ok=False, output="Lỗi: thiếu câu hỏi `question`.")
+
+        capped_chars = max(4000, min(int(max_chars), 280000))
+        data = await self._run_inline_script(_LARGE_TEXT_READ_SCRIPT, [path.strip(), str(capped_chars)], timeout_sec=45)
+        if not data.get("ok"):
+            return ToolResult(
+                tool_name="analyze_large_text",
+                ok=False,
+                output=f"Lỗi đọc tệp lớn `{path}`: {data.get('error', 'unknown')}",
+            )
+
+        text = str(data.get("text") or "")
+        if not text.strip():
+            return ToolResult(tool_name="analyze_large_text", ok=True, output=f"[Tệp `{path}` rỗng]")
+
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "Bạn là chuyên gia phân tích log và tài liệu văn bản lớn chính xác tuyệt đối. "
+                    "Trả lời trực tiếp, ngắn gọn, có cấu trúc rõ ràng (JSON/bảng), giữ nguyên mọi mã số, "
+                    "mốc thời gian, IP, số tiền và giá trị chính xác từ tài liệu gốc. Không bịa thêm dữ liệu."
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"TỆP: `{path}` ({len(text)} ký tự)\n"
+                    f"YÊU CẦU: {question.strip()}\n\n"
+                    f"--- NỘI DUNG TỆP ---\n{text}"
+                ),
+            },
+        ]
+        result = await self.vision_tools.router.complete(
+            tier=ModelTier.FLASH,
+            messages=messages,
+            thinking=False,
+            reasoning_effort=None,
+            max_tokens=4096,
+            temperature=0.0,
+            tag="flash_large_text",
+        )
+        answer = (result.content or "").strip() or "(mô hình không trả về nội dung)"
+        return ToolResult(
+            tool_name="analyze_large_text",
+            ok=True,
+            output=f"[analyze_large_text: `{path}` ({len(text)} ký tự) via {result.model}]\n{answer}",
+            metadata={"model": result.model, "chars": len(text), "truncated": bool(data.get("truncated"))},
         )

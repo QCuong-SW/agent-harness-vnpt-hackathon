@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "2.5.0"
+__version__ = "3.0.0"
 __author__ = "Quang Cuong"
 __team__ = "conflict rồi"
 

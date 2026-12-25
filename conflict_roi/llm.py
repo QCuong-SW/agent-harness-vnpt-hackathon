@@ -279,15 +279,15 @@ class VNPTLLMRouter:
             base = float(timeout_override)
         elif candidate_tier == ModelTier.PRO:
             if eff_reasoning in ("medium", "high", "xhigh"):
-                base = max(self.config.llm_timeout_sec, 38.0)
+                base = max(self.config.llm_timeout_sec, 40.0)
             else:
                 base = self.config.llm_timeout_sec
         else:
-            base = min(22.0, self.config.llm_timeout_sec)
+            base = min(24.0, self.config.llm_timeout_sec)
 
         if remaining is not None:
-            if remaining <= 150.0:
-                base = min(base, max(8.0, (remaining - 10.0) * 0.35))
+            if remaining <= 120.0:
+                base = min(base, max(8.0, (remaining - 10.0) * 0.40))
             base = min(base, max(6.0, remaining - 10.0))
         return max(6.0, base)
 
@@ -382,18 +382,12 @@ class VNPTLLMRouter:
         allow_pro_bypass: bool = False,
         timeout_override: float | None = None,
     ) -> LLMResult:
-        """Execute an async completion with Zero-Timeout dynamic bounds, fail-fast retry & circuit breaker."""
+        """Execute an async completion keeping V Pro quality with resilient 429 recovery & deadline-clamped timeout."""
         last_infra_exc: Exception | None = None
         seen_models: set[str] = set()
+        _ = allow_pro_bypass  # Preserved for API compatibility; v2.3.0 always prioritizes V Pro quality.
 
         tiers = self._fallback_tiers(tier)
-        if (
-            tier == ModelTier.PRO
-            and time.monotonic() < self._pro_unhealthy_until
-            and (allow_pro_bypass or reasoning_effort in (None, "low"))
-        ):
-            tiers = [ModelTier.SWIFT, ModelTier.PRO, ModelTier.FLASH]
-            logger.info("V Pro circuit breaker active; routing routine %s call via V Swift", tag)
 
         for candidate_tier in tiers:
             model_id = self.config.resolve_model(candidate_tier.value)
@@ -404,12 +398,11 @@ class VNPTLLMRouter:
             remaining = self._remaining_sec()
             eff_thinking = thinking if candidate_tier != ModelTier.PRO else False
             eff_reasoning = reasoning_effort if candidate_tier == ModelTier.PRO else None
-            # Never slow down V Swift fallback with thinking=True on routine/near-deadline turns
             if (
                 tier == ModelTier.PRO
                 and candidate_tier != ModelTier.PRO
                 and reasoning_effort in ("medium", "high", "xhigh")
-                and (remaining is None or remaining > 240.0)
+                and (remaining is None or remaining > 180.0)
             ):
                 eff_thinking = True
 
@@ -425,14 +418,19 @@ class VNPTLLMRouter:
                 temperature=temperature,
             )
 
-            # Fail-fast attempt caps:
-            # - 429 (0.1s response): up to 3 attempts on PRO with short (1.5s, 3.0s) sleeps (=4.5s total)
-            # - APITimeoutError (28s hang): strictly capped at attempt==1 (<=1 retry, 0 retries if <=120s left)
-            max_local_attempts = 1 if (remaining is not None and remaining <= 90.0) else (3 if candidate_tier == ModelTier.PRO else 2)
-            rate_limit_schedule = (1.5, 3.0)
-            pro_infra_failed = False
+            # Resilient per-key 429 refill schedule on V Pro (3+6+10+15+20 = 54s > VNPT bucket window -> 0 crashes!)
+            # while APITimeoutError (30s hang) stays bounded to at most 1-2 retries right on V Pro.
+            rate_limit_schedule = (3.0, 6.0, 10.0, 15.0, 20.0)
+            max_rate_limit_attempts = 6 if candidate_tier == ModelTier.PRO else 3
+            max_timeout_attempts = (
+                1
+                if (remaining is not None and remaining <= 90.0)
+                else (2 if (remaining is not None and remaining <= 180.0) else 3)
+            )
+            timeout_failures = 0
+            rate_limit_failures = 0
 
-            for attempt in range(1, max_local_attempts + 1):
+            while True:
                 cur_rem = self._remaining_sec()
                 req_timeout = self._compute_request_timeout(
                     candidate_tier=candidate_tier,
@@ -446,9 +444,6 @@ class VNPTLLMRouter:
                             **req_kwargs,
                             timeout=req_timeout,
                         )
-                    if candidate_tier == ModelTier.PRO:
-                        self._pro_consecutive_infra_fails = 0
-                        self._pro_unhealthy_until = 0.0
                     result = self._parse_response(response, candidate_tier, model_id)
                     self.recorder.record(result, tag=tag)
 
@@ -499,56 +494,55 @@ class VNPTLLMRouter:
                         raise ContextLengthError(str(exc)) from exc
                     if self._is_infra_error(exc):
                         last_infra_exc = exc
-                        pro_infra_failed = candidate_tier == ModelTier.PRO
                         is_rate_limit = isinstance(exc, RateLimitError) or getattr(exc, "status_code", None) == 429
                         rem_now = self._remaining_sec()
-                        # Only retry same model if:
-                        # - 429: attempt < max_local_attempts (at most 2 short sleeps totaling ~4.5s)
-                        # - APITimeoutError / 5xx: at most 1 retry (attempt == 1) AND >120s remaining
-                        will_retry = (
-                            (attempt < max_local_attempts)
-                            if is_rate_limit
-                            else (attempt == 1 and attempt < max_local_attempts and (rem_now is None or rem_now > 120.0))
-                        )
-                        if will_retry:
-                            base_wait = rate_limit_schedule[min(attempt - 1, len(rate_limit_schedule) - 1)]
-                            delay = (
-                                (base_wait + random.uniform(0.2, 0.9))
-                                if is_rate_limit
-                                else (1.0 + random.uniform(0.2, 0.5))
-                            )
+
+                        if is_rate_limit:
+                            rate_limit_failures += 1
+                            base_wait = rate_limit_schedule[min(rate_limit_failures - 1, len(rate_limit_schedule) - 1)]
+                            delay = base_wait + random.uniform(0.3, 1.5)
+                            has_time = rem_now is None or (rem_now - delay) > 22.0
+                            if rate_limit_failures < max_rate_limit_attempts and has_time:
+                                logger.warning(
+                                    "Rate limit 429 on %s (attempt %d/%d); waiting %.1fs for key bucket refill",
+                                    model_id,
+                                    rate_limit_failures,
+                                    max_rate_limit_attempts,
+                                    delay,
+                                )
+                                await asyncio.sleep(delay)
+                                continue
                             logger.warning(
-                                "Gateway error on %s (%s, attempt %d/%d, timeout=%.0fs); sleeping %.1fs",
+                                "Rate limit 429 exhausted on %s (%d attempts); switching tier immediately",
+                                model_id,
+                                rate_limit_failures,
+                            )
+                            break
+
+                        timeout_failures += 1
+                        delay = 1.2 + random.uniform(0.2, 0.6)
+                        has_time = rem_now is None or (rem_now - delay) > 35.0
+                        if timeout_failures < max_timeout_attempts and has_time:
+                            logger.warning(
+                                "Gateway error on %s (%s, attempt %d/%d, timeout=%.0fs); retrying in %.1fs",
                                 model_id,
                                 type(exc).__name__,
-                                attempt,
-                                max_local_attempts,
+                                timeout_failures,
+                                max_timeout_attempts,
                                 req_timeout,
                                 delay,
                             )
                             await asyncio.sleep(delay)
                             continue
-                        # Zero-sleep immediate switch to fallback tier!
                         logger.warning(
                             "Gateway error on %s (%s, attempt %d/%d); switching tier immediately",
                             model_id,
                             type(exc).__name__,
-                            attempt,
-                            max_local_attempts,
+                            timeout_failures,
+                            max_timeout_attempts,
                         )
                         break
                     raise
-
-            if pro_infra_failed:
-                self._pro_consecutive_infra_fails += 1
-                rem_after = self._remaining_sec()
-                if self._pro_consecutive_infra_fails >= 2 or (rem_after is not None and rem_after < 240.0):
-                    self._pro_unhealthy_until = time.monotonic() + self.config.pro_cooldown_sec
-                    logger.warning(
-                        "V Pro circuit breaker opened for %.0fs after %d consecutive infra failures",
-                        self.config.pro_cooldown_sec,
-                        self._pro_consecutive_infra_fails,
-                    )
 
         if last_infra_exc is not None:
             raise last_infra_exc

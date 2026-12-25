@@ -257,7 +257,7 @@ class HarnessOrchestrator:
                 logger.warning("Hard timeout imminent (%.1fs left); stopping cleanly", remaining)
                 break
 
-            urgent_flush = remaining <= 70.0
+            urgent_flush = remaining <= 55.0
             near_deadline = elapsed >= self.config.soft_deadline_sec
             if near_deadline and not deadline_warned:
                 deadline_warned = True

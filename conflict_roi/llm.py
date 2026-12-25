@@ -256,6 +256,7 @@ class VNPTLLMRouter:
         # Adaptive V Pro Circuit Breaker & task deadline awareness (Stage 17 Zero-Timeout)
         self._pro_unhealthy_until: float = 0.0
         self._pro_consecutive_infra_fails: int = 0
+        self._pro_timeout_count: int = 0
         self._task_deadline_monotonic: float | None = None
 
     def set_task_deadline(self, deadline_monotonic: float | None) -> None:
@@ -428,7 +429,10 @@ class VNPTLLMRouter:
             max_rate_limit_attempts = 6 if candidate_tier == ModelTier.PRO else 3
             max_timeout_attempts = (
                 1
-                if (remaining is not None and remaining <= 120.0)
+                if (
+                    (remaining is not None and remaining <= 240.0)
+                    or (candidate_tier == ModelTier.PRO and self._pro_timeout_count >= 2)
+                )
                 else 2
             )
             timeout_failures = 0
@@ -525,6 +529,8 @@ class VNPTLLMRouter:
                             break
 
                         timeout_failures += 1
+                        if candidate_tier == ModelTier.PRO:
+                            self._pro_timeout_count += 1
                         delay = 1.2 + random.uniform(0.2, 0.6)
                         has_time = rem_now is None or (rem_now - delay) > 35.0
                         if timeout_failures < max_timeout_attempts and has_time:

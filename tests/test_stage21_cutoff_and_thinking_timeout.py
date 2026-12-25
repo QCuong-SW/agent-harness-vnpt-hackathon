@@ -9,6 +9,7 @@ from conflict_roi.config import HarnessConfig
 from conflict_roi.llm import TrajectoryRecorder, VNPTLLMRouter
 from conflict_roi.models import ModelTier, TaskMode
 from conflict_roi.prompts import build_system_prompt
+from conflict_roi.tools.helpers import extract_html_overview, parse_html_tables
 
 
 def test_thinking_aware_v_swift_and_v_pro_timeouts(tmp_path: Path) -> None:
@@ -56,3 +57,27 @@ def test_system_prompt_enforces_cross_period_cutoff_event_attribution() -> None:
     prompt = build_system_prompt(TaskMode.CLI_WEB)
     assert "kỳ hạch toán hiệu lực" in prompt
     assert "TUYỆT ĐỐI KHÔNG lọc trước tập đơn/chứng từ gốc theo kỳ M" in prompt
+    assert "get_tables" in prompt
+
+
+def test_parse_html_tables_handles_selected_option_and_overview_summary() -> None:
+    html = """
+    <html><body>
+      <table>
+        <tr><th>Mã đơn</th><th>Trạng thái</th><th>Số tiền</th></tr>
+        <tr>
+          <td>DH-101</td>
+          <td><select name="st"><option>Mới</option><option selected>Đã giao</option><option>Đã hủy</option></select></td>
+          <td>1.250.000 đ</td>
+        </tr>
+      </table>
+    </body></html>
+    """
+    tbls = parse_html_tables(html)
+    assert len(tbls) == 1
+    assert tbls[0]["headers"] == ["Mã đơn", "Trạng thái", "Số tiền"]
+    assert tbls[0]["rows"] == [{"Mã đơn": "DH-101", "Trạng thái": "Đã giao", "Số tiền": "1.250.000 đ"}]
+
+    ov = extract_html_overview(html)
+    assert ov["tables"] == [{"headers": ["Mã đơn", "Trạng thái", "Số tiền"], "row_count": 1}]
+

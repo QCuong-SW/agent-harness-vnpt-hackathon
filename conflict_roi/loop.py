@@ -233,7 +233,9 @@ class HarnessOrchestrator:
 
         consecutive_errors = 0
         deadline_warned = False
+        urgent_flush_warned = False
         step_budget_warned = False
+        flash_compactions = 0
         verifier_rounds = 0
         continuation_nudges = 0
         force_pro_audit = False
@@ -257,17 +259,31 @@ class HarnessOrchestrator:
                 logger.warning("Hard timeout imminent (%.1fs left); stopping cleanly", remaining)
                 break
 
-            urgent_flush = remaining <= 55.0
+            urgent_flush = remaining <= 60.0
             near_deadline = elapsed >= self.config.soft_deadline_sec
-            if near_deadline and not deadline_warned:
+            if urgent_flush and not urgent_flush_warned:
+                urgent_flush_warned = True
                 deadline_warned = True
                 messages.append(
                     {
                         "role": "user",
                         "content": (
-                            f"CẢNH BÁO THỜI GIAN: Chỉ còn khoảng {int(remaining)} giây trước giới hạn 10 phút! "
-                            "Hãy ngừng khám phá thêm, lập tức hoàn tất và ghi kết quả tốt nhất vào "
-                            "`/app/output/` (và lưu thao tác Web/GUI nếu có), sau đó kết thúc ngay."
+                            f"KHẨN CẤP: Chỉ còn khoảng {int(remaining)} giây cuối! "
+                            "Hãy lập tức ghi kết quả đầy đủ nhất hiện có vào `/app/output/` "
+                            "(và bấm Lưu/Xác nhận cuối cùng trên Web/GUI nếu đang mở), rồi kết thúc ngay."
+                        ),
+                    }
+                )
+            elif near_deadline and not deadline_warned:
+                deadline_warned = True
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Lưu ý điều tiết thời gian: còn khoảng {int(remaining)} giây. "
+                            "Hãy tập trung xử lý gọn toàn bộ các bản ghi/điều kiện bắt buộc còn lại bằng script Python gọn "
+                            "(tránh mở nhánh thử nghiệm phụ không cần thiết) để kịp ghi kết quả đầy đủ vào `/app/output/` "
+                            "và xác nhận hoàn tất thao tác Web/GUI."
                         ),
                     }
                 )
@@ -292,6 +308,20 @@ class HarnessOrchestrator:
                 )
 
             if self.context_manager is not None:
+                if (
+                    flash_compactions < 2
+                    and step >= 9
+                    and not urgent_flush
+                    and remaining > 110.0
+                    and hasattr(self.context_manager, "compress_middle_with_flash")
+                ):
+                    messages, did_compact = await self.context_manager.compress_middle_with_flash(
+                        messages,
+                        self.router,
+                        token_threshold=self.config.flash_compress_token_threshold,
+                    )
+                    if did_compact:
+                        flash_compactions += 1
                 messages = self.context_manager.prepare(messages)
 
             tier, thinking, effort = self._select_step_tier(

@@ -1,4 +1,4 @@
-"""Batch/job telemetry analyzer for Harbor / track2 runs.
+"""Batch/job telemetry analyzer for Harbor / track2 runs (includes Round 2 Pass^k & 1:2:4 Weighted Tokens).
 
 Usage:
     python scripts/analyze_job.py path/to/kit/jobs/b0001
@@ -107,15 +107,41 @@ def analyze_job_dir(job_dir: Path) -> dict[str, Any]:
     total_tokens_all = sum(t.total_tokens for t in trials)
     total_size_mb = sum(t.size_bytes for t in trials) / 1e6
 
+    # Official Round 2 FAQ Q07-Q08 metrics:
+    # 1) Weighted Token Cost (1:2:4): Flash*1 + Swift*2 + Pro*4
+    weighted_tokens = 0
+    for model_id, stats in per_model_totals.items():
+        low_m = model_id.lower()
+        tok = int(stats.get("total_tokens", 0) or 0)
+        if "flash" in low_m:
+            weighted_tokens += tok * 1
+        elif "swift" in low_m:
+            weighted_tokens += tok * 2
+        else:
+            weighted_tokens += tok * 4
+
+    # 2) Strict Pass^k (R=1 iff ALL attempts of a task have reward >= 0.999)
+    by_task_rewards: dict[str, list[float]] = {}
+    for t in scored:
+        by_task_rewards.setdefault(t.task_name, []).append(float(t.reward or 0.0))
+    pass_k_tasks = len(by_task_rewards)
+    pass_k_perfect = sum(1 for rs in by_task_rewards.values() if rs and all(r >= 0.999 for r in rs))
+    perfect_trials = sum(1 for t in scored if (t.reward or 0.0) >= 0.999)
+    c_weighted_per_perfect = (weighted_tokens / perfect_trials) if perfect_trials > 0 else None
+
     return {
         "job_dir": str(job_dir),
         "trial_count": len(trials),
         "scored_count": len(scored),
         "avg_reward": avg_reward,
-        "perfect_count": sum(1 for t in scored if (t.reward or 0.0) >= 0.999),
+        "perfect_count": perfect_trials,
+        "pass_k_tasks": pass_k_tasks,
+        "pass_k_perfect": pass_k_perfect,
         "exception_count": sum(1 for t in trials if t.exception_type),
         "missing_trajectory_count": sum(1 for t in trials if not t.has_trajectory),
         "total_tokens": total_tokens_all,
+        "weighted_tokens_124": weighted_tokens,
+        "c_weighted_per_perfect": c_weighted_per_perfect,
         "avg_tokens_per_trial": (total_tokens_all / len(trials)) if trials else 0.0,
         "avg_duration_sec": (sum(durations) / len(durations)) if durations else 0.0,
         "raw_size_mb": total_size_mb,
@@ -126,17 +152,29 @@ def analyze_job_dir(job_dir: Path) -> dict[str, Any]:
 
 def format_report(summary: dict[str, Any]) -> str:
     trials: list[TrialSummary] = summary["trials"]
+    w_tok = int(summary.get("weighted_tokens_124", 0) or 0)
+    w_avg = (w_tok / summary["trial_count"]) if summary["trial_count"] else 0.0
+    c_str = (
+        f" | c={summary['c_weighted_per_perfect']:,.0f}/perfect_trial"
+        if summary.get("c_weighted_per_perfect") is not None
+        else ""
+    )
     lines = [
         f"=== ANALYZE JOB: {summary['job_dir']} ===",
         f"Trials: {summary['trial_count']} | Exceptions: {summary['exception_count']} | "
         f"Missing trajectory.json: {summary['missing_trajectory_count']}",
         f"Tokens: total={summary['total_tokens']:,} | avg={summary['avg_tokens_per_trial']:,.0f}/trial | "
         f"Avg time: {summary['avg_duration_sec']:.1f}s | Raw size: {summary['raw_size_mb']:.2f} MB",
+        f"Weighted Tokens (1:2:4): total={w_tok:,} | avg={w_avg:,.0f}/trial{c_str}",
     ]
     if summary["avg_reward"] is not None:
+        pk_t = int(summary.get("pass_k_tasks", 0) or 0)
+        pk_p = int(summary.get("pass_k_perfect", 0) or 0)
+        pk_ratio = (pk_p / pk_t) if pk_t else 0.0
         lines.append(
             f"Score: {summary['avg_reward']:.4f} "
-            f"(perfect {summary['perfect_count']}/{summary['scored_count']})"
+            f"(perfect {summary['perfect_count']}/{summary['scored_count']}) | "
+            f"Strict Pass^k (R): {pk_p}/{pk_t} ({pk_ratio:.4f})"
         )
     if summary["per_model_usage"]:
         lines.append("Per-model usage:")

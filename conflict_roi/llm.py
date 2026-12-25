@@ -398,11 +398,12 @@ class VNPTLLMRouter:
             remaining = self._remaining_sec()
             eff_thinking = thinking if candidate_tier != ModelTier.PRO else False
             eff_reasoning = reasoning_effort if candidate_tier == ModelTier.PRO else None
+            # When V Pro spills over to V Swift on a reasoning/tool turn with ample time, enable V Swift thinking!
             if (
                 tier == ModelTier.PRO
                 and candidate_tier != ModelTier.PRO
-                and reasoning_effort in ("medium", "high", "xhigh")
-                and (remaining is None or remaining > 180.0)
+                and (reasoning_effort in ("low", "medium", "high", "xhigh") or tools is not None)
+                and (remaining is None or remaining > 120.0)
             ):
                 eff_thinking = True
 

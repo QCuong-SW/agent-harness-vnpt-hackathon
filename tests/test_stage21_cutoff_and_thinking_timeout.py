@@ -37,12 +37,12 @@ def test_thinking_aware_v_swift_and_v_pro_timeouts(tmp_path: Path) -> None:
         )
         == 45.0
     )
-    # Non-thinking V Swift (routine OCR) stays crisp at 24s
+    # Non-thinking V Swift (routine 3-image / contact-sheet OCR) gets 30s
     assert (
         router._compute_request_timeout(
             candidate_tier=ModelTier.SWIFT, eff_reasoning=None, remaining=500.0, eff_thinking=False
         )
-        == 24.0
+        == 30.0
     )
     # Thinking V Swift fallback gets 36s so chain-of-thought is never clipped at 24s
     assert (

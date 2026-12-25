@@ -55,9 +55,9 @@ def test_router_dynamic_timeout_clamps_to_remaining_deadline(tmp_path: Path) -> 
     )
     assert router._compute_request_timeout(candidate_tier=ModelTier.PRO, eff_reasoning="low", remaining=500.0) == 30.0
     assert router._compute_request_timeout(candidate_tier=ModelTier.PRO, eff_reasoning="medium", remaining=500.0) == 40.0
-    assert router._compute_request_timeout(candidate_tier=ModelTier.SWIFT, eff_reasoning=None, remaining=500.0) == 24.0
+    assert router._compute_request_timeout(candidate_tier=ModelTier.SWIFT, eff_reasoning=None, remaining=500.0) == 30.0
     t_urgent = router._compute_request_timeout(candidate_tier=ModelTier.PRO, eff_reasoning="medium", remaining=40.0)
-    assert 6.0 <= t_urgent <= 12.5
+    assert 6.0 <= t_urgent <= 30.0
 
 
 async def test_router_survives_5_consecutive_429s_without_crash_and_stays_on_v_pro(

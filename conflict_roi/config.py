@@ -63,11 +63,12 @@ class HarnessConfig:
     """All tunable runtime knobs for ConflictRoiAgent (loaded from environment)."""
 
     task_timeout_sec: float = 600.0
-    soft_deadline_sec: float = 440.0
+    soft_deadline_sec: float = 465.0
     llm_timeout_sec: float = 30.0
     llm_max_retries: int = 0
     pro_cooldown_sec: float = 45.0
-    max_concurrent_llm_calls: int = 2
+    max_concurrent_llm_calls: int = 3
+    flash_compress_token_threshold: int = 28000
     max_steps: int = 45
     max_gui_steps: int = 55
     max_gui_images: int = 4
@@ -80,7 +81,7 @@ class HarnessConfig:
     @classmethod
     def from_env(cls, fallback_model: str | None = None) -> HarnessConfig:
         task_timeout = _env_float("CONFLICT_ROI_TASK_TIMEOUT_SEC", 600.0, minimum=30.0)
-        soft_deadline = _env_float("CONFLICT_ROI_SOFT_DEADLINE_SEC", 440.0, minimum=20.0)
+        soft_deadline = _env_float("CONFLICT_ROI_SOFT_DEADLINE_SEC", 465.0, minimum=20.0)
         soft_deadline = min(soft_deadline, max(20.0, task_timeout - 20.0))
 
         return cls(
@@ -89,7 +90,8 @@ class HarnessConfig:
             llm_timeout_sec=_env_float("CONFLICT_ROI_LLM_TIMEOUT_SEC", 30.0, minimum=10.0),
             llm_max_retries=_env_int("CONFLICT_ROI_LLM_MAX_RETRIES", 0, minimum=0),
             pro_cooldown_sec=_env_float("CONFLICT_ROI_PRO_COOLDOWN_SEC", 45.0, minimum=5.0),
-            max_concurrent_llm_calls=_env_int("CONFLICT_ROI_MAX_CONCURRENT_LLM", 2, minimum=1),
+            max_concurrent_llm_calls=_env_int("CONFLICT_ROI_MAX_CONCURRENT_LLM", 3, minimum=1),
+            flash_compress_token_threshold=_env_int("CONFLICT_ROI_FLASH_COMPRESS_TOKENS", 28000, minimum=8000),
             max_steps=_env_int("CONFLICT_ROI_MAX_STEPS", 45, minimum=1),
             max_gui_steps=_env_int("CONFLICT_ROI_MAX_GUI_STEPS", 55, minimum=1),
             max_gui_images=_env_int("CONFLICT_ROI_MAX_GUI_IMAGES", 4, minimum=1),

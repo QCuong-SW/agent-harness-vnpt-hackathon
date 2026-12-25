@@ -74,7 +74,7 @@ async def test_vision_uses_flagship_pro_default_and_medium_on_zoomed_crop() -> N
     await vt.inspect_image("/app/files/a.png", "Read text", high_precision=False)
     await vt.inspect_image("/app/files/a.png", "Read handwriting", high_precision=True, crop=[0.1, 0.1, 0.5, 0.3])
 
-    assert recorded[0] == (ModelTier.PRO, None, 4096)
+    assert recorded[0] == (ModelTier.SWIFT, None, 4096)
     assert recorded[1] == (ModelTier.PRO, "medium", 8192)
 
 

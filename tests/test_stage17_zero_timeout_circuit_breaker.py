@@ -35,9 +35,10 @@ def _ok_response(model: str, text: str = "OK") -> Any:
 
 def test_config_v230_defaults() -> None:
     cfg = HarnessConfig()
-    assert cfg.soft_deadline_sec == 440.0
+    assert cfg.soft_deadline_sec == 465.0
     assert cfg.llm_timeout_sec == 30.0
-    assert cfg.max_concurrent_llm_calls == 2
+    assert cfg.max_concurrent_llm_calls == 3
+    assert cfg.flash_compress_token_threshold == 28000
 
 
 def test_router_dynamic_timeout_clamps_to_remaining_deadline(tmp_path: Path) -> None:

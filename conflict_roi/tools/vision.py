@@ -271,15 +271,17 @@ class VisionTools:
             },
         ]
 
-        # Flagship V Pro multimodal encoder everywhere:
-        # - Routine OCR: V Pro non-thinking (reasoning_effort=None, temp=0.0, 4096 tokens) -> fast & accurate
-        # - High-precision full image: V Pro (low)
-        # - High-precision zoomed crop (handwriting/stamps): V Pro (medium) -> decisive in 1 shot
-        tier = ModelTier.PRO
-        if high_precision:
+        # Tri-Model 6:5:4 Quota & 1:2:4 Weighted-Token Optimal Vision Routing:
+        # - Routine printed/scanned OCR (no crop, high_precision=False): V Swift (x2 cost, 66.7K/100K TPM bucket,
+        #   auto-spills to V Flash x1 80K/120K TPM on 429) -> frees V Pro's 53.3K/80K TPM completely!
+        # - High-precision OR zoomed crop (handwriting, blurry receipts, red stamps, ✓/✗): V Pro (low / medium).
+        use_pro = bool(high_precision or crop is not None)
+        if use_pro:
+            tier = ModelTier.PRO
             effort: str | None = "medium" if crop is not None else "low"
             max_tok = 8192
         else:
+            tier = ModelTier.SWIFT
             effort = None
             max_tok = 4096
         result = await self.router.complete(
@@ -375,11 +377,13 @@ class VisionTools:
             {"role": "user", "content": content_parts},
         ]
 
+        # Tri-Model group OCR: V Pro (low) for high_precision batches; V Swift (x2 cost, 66.7K/100K TPM) for routine scans
+        group_tier = ModelTier.PRO if high_precision else ModelTier.SWIFT
         effort = "low" if high_precision else None
         # Always allocate 8192 tokens for multi-image calls so dense tables/pages never truncate
         max_tok = 8192
         result = await self.router.complete(
-            tier=ModelTier.PRO,
+            tier=group_tier,
             messages=messages,
             thinking=False,
             reasoning_effort=effort,

@@ -1,0 +1,58 @@
+"""Unit tests for Stage 21 (v2.4.1): cross-period cut-off accounting invariant & thinking-aware V Swift timeout."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+from conflict_roi.config import HarnessConfig
+from conflict_roi.llm import TrajectoryRecorder, VNPTLLMRouter
+from conflict_roi.models import ModelTier, TaskMode
+from conflict_roi.prompts import build_system_prompt
+
+
+def test_thinking_aware_v_swift_and_v_pro_timeouts(tmp_path: Path) -> None:
+    cfg = HarnessConfig(
+        models={"v-pro": "org/v-pro", "v-swift": "org/v-swift", "v-flash": "org/v-flash"},
+    )
+    router = VNPTLLMRouter(
+        base_url="http://localhost/v1",
+        api_key="dummy_key_12345678",
+        config=cfg,
+        recorder=TrajectoryRecorder(tmp_path),
+        client=SimpleNamespace(),  # type: ignore[arg-type]
+    )
+    # V Pro (low) gets 38s (avoids aborting 32-36s 2500-token code generation turns)
+    assert (
+        router._compute_request_timeout(
+            candidate_tier=ModelTier.PRO, eff_reasoning="low", remaining=500.0
+        )
+        == 38.0
+    )
+    # V Pro (medium) gets 45s
+    assert (
+        router._compute_request_timeout(
+            candidate_tier=ModelTier.PRO, eff_reasoning="medium", remaining=500.0
+        )
+        == 45.0
+    )
+    # Non-thinking V Swift (routine OCR) stays crisp at 24s
+    assert (
+        router._compute_request_timeout(
+            candidate_tier=ModelTier.SWIFT, eff_reasoning=None, remaining=500.0, eff_thinking=False
+        )
+        == 24.0
+    )
+    # Thinking V Swift fallback gets 36s so chain-of-thought is never clipped at 24s
+    assert (
+        router._compute_request_timeout(
+            candidate_tier=ModelTier.SWIFT, eff_reasoning=None, remaining=500.0, eff_thinking=True
+        )
+        == 36.0
+    )
+
+
+def test_system_prompt_enforces_cross_period_cutoff_event_attribution() -> None:
+    prompt = build_system_prompt(TaskMode.CLI_WEB)
+    assert "kỳ hạch toán hiệu lực" in prompt
+    assert "TUYỆT ĐỐI KHÔNG lọc trước tập đơn/chứng từ gốc theo kỳ M" in prompt

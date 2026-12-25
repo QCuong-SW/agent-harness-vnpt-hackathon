@@ -12,6 +12,7 @@ import base64
 import csv
 import email
 import email.policy
+import html.parser
 import json
 import re
 import unicodedata
@@ -81,8 +82,80 @@ def read_session_cookie(path: str = "/app/.session") -> dict[str, str]:
     return {"Cookie": raw}
 
 
+class _StdHTMLTableParser(html.parser.HTMLParser):
+    """Pure-stdlib HTML table parser handling <select><option selected> cleanly."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tables: list[list[list[str]]] = []
+        self._in_table = 0
+        self._cur_rows: list[list[str]] | None = None
+        self._cur_row: list[str] | None = None
+        self._cur_cell: list[str] | None = None
+        self._in_select = False
+        self._opt_selected = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        ad = dict(attrs)
+        if t == "table":
+            self._in_table += 1
+            if self._in_table == 1:
+                self._cur_rows = []
+        elif t == "tr" and self._in_table == 1 and self._cur_rows is not None:
+            self._cur_row = []
+        elif t in ("td", "th") and self._in_table == 1 and self._cur_row is not None:
+            self._cur_cell = []
+        elif t == "select" and self._cur_cell is not None:
+            self._in_select = True
+        elif t == "option" and self._in_select:
+            self._opt_selected = "selected" in ad
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in ("td", "th") and self._in_table == 1 and self._cur_cell is not None and self._cur_row is not None:
+            self._cur_row.append(" ".join("".join(self._cur_cell).split()))
+            self._cur_cell = None
+        elif t == "tr" and self._in_table == 1 and self._cur_row is not None and self._cur_rows is not None:
+            if any(c for c in self._cur_row):
+                self._cur_rows.append(self._cur_row)
+            self._cur_row = None
+        elif t == "table" and self._in_table > 0:
+            if self._in_table == 1 and self._cur_rows is not None:
+                if self._cur_rows:
+                    self.tables.append(self._cur_rows)
+                self._cur_rows = None
+            self._in_table -= 1
+        elif t == "select":
+            self._in_select = False
+            self._opt_selected = False
+        elif t == "option":
+            self._opt_selected = False
+
+    def handle_data(self, data: str) -> None:
+        if self._cur_cell is not None and (not self._in_select or self._opt_selected):
+            self._cur_cell.append(data)
+
+
+def parse_html_tables(html_text: str) -> list[dict[str, Any]]:
+    """Parse all HTML <table> elements into [{'headers': [...], 'rows': [{col: val}], 'raw_rows': [[...]]}]."""
+    parser = _StdHTMLTableParser()
+    parser.feed(html_text or "")
+    out: list[dict[str, Any]] = []
+    for raw in parser.tables:
+        headers = raw[0]
+        body = raw[1:] if len(raw) > 1 else []
+        dict_rows = [
+            {headers[i]: row[i] for i in range(min(len(headers), len(row)))}
+            for row in body
+            if len(row) == len(headers)
+        ]
+        out.append({"headers": headers, "rows": dict_rows, "raw_rows": raw})
+    return out
+
+
 def extract_html_overview(html: str) -> dict[str, Any]:
-    """Extract links, forms (with input/select names), script URLs, and API routes in 1 call."""
+    """Extract links, forms (with input/select names), tables summary, script URLs, and API routes in 1 call."""
     links = sorted(set(re.findall(r"""href=["']([^"'#]+)["']""", html or "", flags=re.IGNORECASE)))
     scripts = sorted(set(re.findall(r"""<script[^>]+src=["']([^"']+)["']""", html or "", flags=re.IGNORECASE)))
     api_routes = sorted(set(re.findall(r"""["'](/api/[A-Za-z0-9_./\-${}?=&]+)["']""", html or "")))
@@ -107,9 +180,11 @@ def extract_html_overview(html: str) -> dict[str, Any]:
                 "fields": fields,
             }
         )
+    parsed_tables = parse_html_tables(html or "")
     return {
         "links": links[:80],
         "forms": forms[:25],
+        "tables": [{"headers": t["headers"], "row_count": len(t["rows"])} for t in parsed_tables[:10]],
         "scripts": scripts[:20],
         "api_routes": api_routes[:40],
     }
@@ -151,6 +226,10 @@ class SessionHTTP:
     def get_json(self, path_or_url: str) -> Any:
         _, text = self.request("GET", path_or_url)
         return json.loads(text)
+
+    def get_tables(self, path_or_url: str) -> list[dict[str, Any]]:
+        _, text = self.request("GET", path_or_url)
+        return parse_html_tables(text)
 
     def post_form(self, path_or_url: str, form: dict[str, Any]) -> tuple[int, str]:
         encoded = urllib.parse.urlencode(form, doseq=True).encode("utf-8")
@@ -324,7 +403,7 @@ def read_eml_full(path: str | Path) -> dict[str, Any]:
 
 
 _CONTAINER_HELPER_SOURCE = r'''"""Auto-installed deterministic helpers for run_python scripts (/tmp/_cr_helpers.py)."""
-import csv, email, email.policy, json, re, unicodedata, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET, zipfile
+import csv, email, email.policy, html.parser, json, re, unicodedata, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET, zipfile
 from datetime import date
 from pathlib import Path
 
@@ -367,6 +446,61 @@ def read_session_cookie(path="/app/.session") -> dict:
     raw = p.read_text(encoding="utf-8").strip()
     return {"Cookie": raw} if raw else {}
 
+class _StdHTMLTableParser(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.tables, self._in_table, self._cur_rows, self._cur_row, self._cur_cell = [], 0, None, None, None
+        self._in_select, self._opt_selected = False, False
+
+    def handle_starttag(self, tag, attrs):
+        t, ad = tag.lower(), dict(attrs)
+        if t == "table":
+            self._in_table += 1
+            if self._in_table == 1:
+                self._cur_rows = []
+        elif t == "tr" and self._in_table == 1 and self._cur_rows is not None:
+            self._cur_row = []
+        elif t in ("td", "th") and self._in_table == 1 and self._cur_row is not None:
+            self._cur_cell = []
+        elif t == "select" and self._cur_cell is not None:
+            self._in_select = True
+        elif t == "option" and self._in_select:
+            self._opt_selected = "selected" in ad
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if t in ("td", "th") and self._in_table == 1 and self._cur_cell is not None and self._cur_row is not None:
+            self._cur_row.append(" ".join("".join(self._cur_cell).split()))
+            self._cur_cell = None
+        elif t == "tr" and self._in_table == 1 and self._cur_row is not None and self._cur_rows is not None:
+            if any(c for c in self._cur_row):
+                self._cur_rows.append(self._cur_row)
+            self._cur_row = None
+        elif t == "table" and self._in_table > 0:
+            if self._in_table == 1 and self._cur_rows is not None:
+                if self._cur_rows:
+                    self.tables.append(self._cur_rows)
+                self._cur_rows = None
+            self._in_table -= 1
+        elif t == "select":
+            self._in_select = self._opt_selected = False
+        elif t == "option":
+            self._opt_selected = False
+
+    def handle_data(self, data):
+        if self._cur_cell is not None and (not self._in_select or self._opt_selected):
+            self._cur_cell.append(data)
+
+def parse_html_tables(html_text: str) -> list:
+    p = _StdHTMLTableParser()
+    p.feed(html_text or "")
+    out = []
+    for raw in p.tables:
+        headers, body = raw[0], (raw[1:] if len(raw) > 1 else [])
+        rows = [{headers[i]: r[i] for i in range(min(len(headers), len(r)))} for r in body if len(r) == len(headers)]
+        out.append({"headers": headers, "rows": rows, "raw_rows": raw})
+    return out
+
 def extract_html_overview(html: str) -> dict:
     links = sorted(set(re.findall(r"""href=["']([^"'#]+)["']""", html or "", flags=re.I)))
     scripts = sorted(set(re.findall(r"""<script[^>]+src=["']([^"']+)["']""", html or "", flags=re.I)))
@@ -378,7 +512,8 @@ def extract_html_overview(html: str) -> dict:
         met_m = re.search(r"""method=["']([^"']*)["']""", attrs, flags=re.I)
         fields = sorted(set(re.findall(r"""<(?:input|select|textarea)\b[^>]*\bname=["']([^"']+)["']""", body, flags=re.I)))
         forms.append({"action": act_m.group(1) if act_m else "", "method": (met_m.group(1) if met_m else "GET").upper(), "fields": fields})
-    return {"links": links[:80], "forms": forms[:25], "scripts": scripts[:20], "api_routes": api_routes[:40]}
+    tbls = parse_html_tables(html or "")
+    return {"links": links[:80], "forms": forms[:25], "tables": [{"headers": t["headers"], "row_count": len(t["rows"])} for t in tbls[:10]], "scripts": scripts[:20], "api_routes": api_routes[:40]}
 
 class SessionHTTP:
     def __init__(self, base_url: str = "", session_path: str = "/app/.session", timeout: float = 20.0):
@@ -403,6 +538,9 @@ class SessionHTTP:
 
     def get_json(self, path_or_url: str):
         return json.loads(self.get_text(path_or_url))
+
+    def get_tables(self, path_or_url: str) -> list:
+        return parse_html_tables(self.get_text(path_or_url))
 
     def post_form(self, path_or_url: str, form: dict):
         return self.request("POST", path_or_url, data=urllib.parse.urlencode(form, doseq=True).encode("utf-8"), extra_headers={"Content-Type": "application/x-www-form-urlencoded"})

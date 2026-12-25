@@ -55,7 +55,17 @@ def preview_file(p: Path) -> tuple[str, str]:
                 wb.close()
                 return "xlsx", "; ".join(parts)[:220]
             except Exception as e:
-                return "xlsx", f"workbook ({type(e).__name__})"
+                try:
+                    import xml.etree.ElementTree as ET
+                    with zipfile.ZipFile(p, "r") as zf:
+                        snames = []
+                        if "xl/workbook.xml" in zf.namelist():
+                            for el in ET.fromstring(zf.read("xl/workbook.xml")).iter():
+                                if el.tag.endswith("}sheet"):
+                                    snames.append(el.attrib.get("name", ""))
+                        return "xlsx", f"sheets: {snames[:6]} (dùng H.read_xlsx_full)"
+                except Exception:
+                    return "xlsx", f"workbook ({type(e).__name__})"
         if ext == ".pdf":
             try:
                 import pypdf

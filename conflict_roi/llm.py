@@ -287,11 +287,11 @@ class VNPTLLMRouter:
         elif eff_thinking:
             base = max(36.0, self.config.llm_timeout_sec - 2.0)
         else:
-            base = min(24.0, self.config.llm_timeout_sec)
+            base = min(30.0, self.config.llm_timeout_sec)
 
         if remaining is not None:
-            if remaining <= 120.0:
-                base = min(base, max(8.0, (remaining - 10.0) * 0.40))
+            if 55.0 < remaining <= 120.0:
+                base = min(base, max(18.0, (remaining - 12.0) * 0.60))
             base = min(base, max(6.0, remaining - 10.0))
         return max(6.0, base)
 

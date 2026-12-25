@@ -324,6 +324,89 @@ def decode_legacy_vn(data: str | bytes, *, encoding: str | None = None) -> str:
     return unicodedata.normalize("NFC", text)
 
 
+def read_xlsx_full(path: str | Path) -> dict[str, list[list[str]]]:
+    """Pure-stdlib Excel `.xlsx` reader preserving exact sparse cell column positions (zero openpyxl needed)."""
+    def _col_to_idx(cell_ref: str) -> int:
+        letters = "".join(ch for ch in cell_ref if ch.isalpha()).upper()
+        idx = 0
+        for ch in letters:
+            idx = idx * 26 + (ord(ch) - ord("A") + 1)
+        return max(0, idx - 1)
+
+    sheets: dict[str, list[list[str]]] = {}
+    with zipfile.ZipFile(Path(path), "r") as zf:
+        names = set(zf.namelist())
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in names:
+            sroot = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in sroot:
+                if si.tag.endswith("}si"):
+                    shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
+
+        rels: dict[str, str] = {}
+        if "xl/_rels/workbook.xml.rels" in names:
+            rroot = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            for rel in rroot:
+                rid = rel.attrib.get("Id", "")
+                tgt = rel.attrib.get("Target", "").lstrip("/")
+                if not tgt.startswith("xl/"):
+                    tgt = f"xl/{tgt}"
+                if rid and tgt:
+                    rels[rid] = tgt
+
+        sheet_entries: list[tuple[str, str]] = []
+        if "xl/workbook.xml" in names:
+            wroot = ET.fromstring(zf.read("xl/workbook.xml"))
+            for el in wroot.iter():
+                if el.tag.endswith("}sheet"):
+                    sname = el.attrib.get("name", f"Sheet{len(sheet_entries) + 1}")
+                    rid = next((v for k, v in el.attrib.items() if k.endswith("}id") or k == "r:id"), "")
+                    target = rels.get(rid, f"xl/worksheets/sheet{len(sheet_entries) + 1}.xml")
+                    sheet_entries.append((sname, target))
+        if not sheet_entries:
+            for idx, n in enumerate(
+                sorted(x for x in names if x.startswith("xl/worksheets/sheet") and x.endswith(".xml")),
+                start=1,
+            ):
+                sheet_entries.append((f"Sheet{idx}", n))
+
+        for sname, target in sheet_entries:
+            if target not in names:
+                continue
+            xroot = ET.fromstring(zf.read(target))
+            rows_out: list[list[str]] = []
+            for row_el in xroot.iter():
+                if not row_el.tag.endswith("}row"):
+                    continue
+                cells_map: dict[int, str] = {}
+                max_col = -1
+                seq_col = 0
+                for c_el in row_el:
+                    if not c_el.tag.endswith("}c"):
+                        continue
+                    ref = c_el.attrib.get("r", "")
+                    c_idx = _col_to_idx(ref) if any(ch.isalpha() for ch in ref) else seq_col
+                    seq_col = c_idx + 1
+                    max_col = max(max_col, c_idx)
+                    ctype = c_el.attrib.get("t", "")
+                    if ctype == "inlineStr":
+                        val = "".join(t.text or "" for t in c_el.iter() if t.tag.endswith("}t"))
+                    else:
+                        v_el = next((ch for ch in c_el if ch.tag.endswith("}v")), None)
+                        raw_v = (v_el.text or "") if v_el is not None else ""
+                        if ctype == "s" and raw_v.isdigit() and int(raw_v) < len(shared):
+                            val = shared[int(raw_v)]
+                        elif ctype == "b":
+                            val = "TRUE" if raw_v == "1" else "FALSE"
+                        else:
+                            val = raw_v
+                    cells_map[c_idx] = val
+                if max_col >= 0:
+                    rows_out.append([cells_map.get(i, "") for i in range(max_col + 1)])
+            sheets[sname] = rows_out
+    return sheets
+
+
 def read_docx_full(path: str | Path) -> dict[str, Any]:
     """Pure-stdlib Word `.docx` extractor returning paragraphs and all table rows."""
     p = Path(path)
@@ -605,6 +688,62 @@ def decode_legacy_vn(data, encoding=None) -> str:
     if sum(1 for ch in text if ch in _TCVN3_MAP) >= 2 and not any("\u0102" <= ch <= "\u1ef9" for ch in text):
         text = "".join(_TCVN3_MAP.get(ch, ch) for ch in text)
     return unicodedata.normalize("NFC", text)
+
+def read_xlsx_full(path) -> dict:
+    def _cidx(ref):
+        n = 0
+        for ch in "".join(c for c in ref if c.isalpha()).upper():
+            n = n * 26 + (ord(ch) - 64)
+        return max(0, n - 1)
+    sheets = {}
+    with zipfile.ZipFile(Path(path), "r") as zf:
+        names = set(zf.namelist())
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            for si in ET.fromstring(zf.read("xl/sharedStrings.xml")):
+                if si.tag.endswith("}si"):
+                    shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
+        rels = {}
+        if "xl/_rels/workbook.xml.rels" in names:
+            for rel in ET.fromstring(zf.read("xl/_rels/workbook.xml.rels")):
+                rid, tgt = rel.attrib.get("Id", ""), rel.attrib.get("Target", "").lstrip("/")
+                if rid and tgt:
+                    rels[rid] = tgt if tgt.startswith("xl/") else f"xl/{tgt}"
+        entries = []
+        if "xl/workbook.xml" in names:
+            for el in ET.fromstring(zf.read("xl/workbook.xml")).iter():
+                if el.tag.endswith("}sheet"):
+                    sn = el.attrib.get("name", f"Sheet{len(entries)+1}")
+                    rid = next((v for k, v in el.attrib.items() if k.endswith("}id") or k == "r:id"), "")
+                    entries.append((sn, rels.get(rid, f"xl/worksheets/sheet{len(entries)+1}.xml")))
+        if not entries:
+            entries = [(f"Sheet{i}", n) for i, n in enumerate(sorted(x for x in names if x.startswith("xl/worksheets/sheet") and x.endswith(".xml")), 1)]
+        for sn, tgt in entries:
+            if tgt not in names:
+                continue
+            rows_out = []
+            for r_el in ET.fromstring(zf.read(tgt)).iter():
+                if not r_el.tag.endswith("}row"):
+                    continue
+                cmap, mcol, scol = {}, -1, 0
+                for c_el in r_el:
+                    if not c_el.tag.endswith("}c"):
+                        continue
+                    ref = c_el.attrib.get("r", "")
+                    ci = _cidx(ref) if any(ch.isalpha() for ch in ref) else scol
+                    scol, mcol = ci + 1, max(mcol, ci)
+                    ct = c_el.attrib.get("t", "")
+                    if ct == "inlineStr":
+                        val = "".join(t.text or "" for t in c_el.iter() if t.tag.endswith("}t"))
+                    else:
+                        vel = next((x for x in c_el if x.tag.endswith("}v")), None)
+                        rv = (vel.text or "") if vel is not None else ""
+                        val = shared[int(rv)] if (ct == "s" and rv.isdigit() and int(rv) < len(shared)) else ("TRUE" if (ct == "b" and rv == "1") else ("FALSE" if ct == "b" else rv))
+                    cmap[ci] = val
+                if mcol >= 0:
+                    rows_out.append([cmap.get(i, "") for i in range(mcol + 1)])
+            sheets[sn] = rows_out
+    return sheets
 
 def read_docx_full(path) -> dict:
     paragraphs, tables = [], []

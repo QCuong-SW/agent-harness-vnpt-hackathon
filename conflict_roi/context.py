@@ -21,24 +21,24 @@ logger = logging.getLogger(__name__)
 
 
 def estimate_message_tokens(message: dict[str, Any]) -> int:
-    """Fast heuristic token estimator (~3.2 chars/token for Vietnamese + 1,600/image)."""
-    tokens = 12
+    """Fast heuristic token estimator (~2.2 chars/token for Vietnamese BPE + 1,600/image)."""
+    tokens = 14
     content = message.get("content")
     if isinstance(content, str):
-        tokens += max(1, len(content) // 3)
+        tokens += max(1, (len(content) * 5) // 11)
     elif isinstance(content, list):
         for part in content:
             if not isinstance(part, dict):
                 continue
             ptype = part.get("type")
             if ptype == "text":
-                tokens += max(1, len(str(part.get("text") or "")) // 3)
+                tokens += max(1, (len(str(part.get("text") or "")) * 5) // 11)
             elif ptype == "image_url":
                 tokens += 1600
     for call in message.get("tool_calls") or []:
         if isinstance(call, dict):
             fn = call.get("function") or {}
-            tokens += 20 + len(str(fn.get("arguments") or "")) // 3
+            tokens += 24 + (len(str(fn.get("arguments") or "")) * 5) // 11
     return tokens
 
 
@@ -275,7 +275,7 @@ class ContextManager:
                 messages=flash_messages,
                 thinking=False,
                 reasoning_effort=None,
-                max_tokens=3072,
+                max_tokens=4096,
                 temperature=0.0,
                 tag="flash_state_compaction",
             )

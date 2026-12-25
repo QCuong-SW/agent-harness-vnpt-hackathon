@@ -205,6 +205,47 @@ try:
                 lines = [t.text.strip() for t in root.iter() if t.tag.endswith("}t") and t.text and t.text.strip()]
                 parts.append(f"=== Slide {idx} ===\n" + "\n".join(lines))
         text = "\n\n".join(parts)
+    elif ext == ".xlsx":
+        def _col_idx(ref):
+            lets = "".join(c for c in ref if c.isalpha()).upper()
+            n = 0
+            for ch in lets:
+                n = n * 26 + (ord(ch) - 64)
+            return max(0, n - 1)
+        parts = []
+        with zipfile.ZipFile(p, "r") as zf:
+            names = set(zf.namelist())
+            shared = []
+            if "xl/sharedStrings.xml" in names:
+                sr = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                for si in sr:
+                    if si.tag.endswith("}si"):
+                        shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
+            for sn in sorted(x for x in names if x.startswith("xl/worksheets/sheet") and x.endswith(".xml")):
+                xr = ET.fromstring(zf.read(sn))
+                lines = [f"=== {sn} ==="]
+                for r_el in xr.iter():
+                    if not r_el.tag.endswith("}row"):
+                        continue
+                    cmap, mcol, scol = {}, -1, 0
+                    for c_el in r_el:
+                        if not c_el.tag.endswith("}c"):
+                            continue
+                        ref = c_el.attrib.get("r", "")
+                        ci = _col_idx(ref) if any(ch.isalpha() for ch in ref) else scol
+                        scol, mcol = ci + 1, max(mcol, ci)
+                        ct = c_el.attrib.get("t", "")
+                        if ct == "inlineStr":
+                            val = "".join(t.text or "" for t in c_el.iter() if t.tag.endswith("}t"))
+                        else:
+                            vel = next((x for x in c_el if x.tag.endswith("}v")), None)
+                            rv = (vel.text or "") if vel is not None else ""
+                            val = shared[int(rv)] if (ct == "s" and rv.isdigit() and int(rv) < len(shared)) else rv
+                        cmap[ci] = val
+                    if mcol >= 0:
+                        lines.append(" | ".join(cmap.get(i, "") for i in range(mcol + 1)))
+                parts.append("\n".join(lines))
+        text = "\n\n".join(parts)
     elif ext == ".eml":
         msg = email.message_from_bytes(p.read_bytes(), policy=email.policy.default)
         hdr = f"From: {msg.get('From','')}\nTo: {msg.get('To','')}\nDate: {msg.get('Date','')}\nSubject: {msg.get('Subject','')}\n\n"
@@ -381,8 +422,8 @@ class DocumentTools:
             )
             sections.append(f"--- Trang {only['page']} (Vision) ---\n{v_res.output}")
         else:
-            # Pack up to 3 rendered PDF pages per Vision call at crisp 1350px & 8192-token ceiling
-            page_chunks = [rendered_items[i : i + 3] for i in range(0, len(rendered_items), 3)]
+            # Pack up to 4 rendered PDF pages per Vision call at crisp 1350px & 8192-token ceiling (1 call per 4-page PDF!)
+            page_chunks = [rendered_items[i : i + 4] for i in range(0, len(rendered_items), 4)]
 
             async def _inspect_page_chunk(chunk: list[dict[str, Any]]) -> tuple[str, str]:
                 labeled = [(f"Trang {it['page']} ({path})", str(it["path"])) for it in chunk]

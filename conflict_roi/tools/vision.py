@@ -33,8 +33,132 @@ _VISION_SYSTEM_PROMPT = (
     "Trả lời trực tiếp, ngắn gọn, không chào hỏi. "
     "Giữ nguyên dấu tiếng Việt, giữ nguyên số 0 ở đầu mã/số phiếu, "
     "phân biệt rõ con dấu đỏ, chữ ký, dấu tích (✓), dấu gạch chéo (✗) hoặc gạch ngang hủy bỏ. "
+    "Nếu ảnh là bảng ghép nhiều trang PDF (có thanh tiêu đề TRANG 1..N), hãy đọc kỹ ĐẦY ĐỦ TẤT CẢ các trang, không bỏ sót trang cuối. "
     "Nếu vùng nào bị mờ hoặc không có thông tin, nói rõ thay vì đoán bừa."
 )
+
+_PDF_CONTACT_RENDER_SCRIPT = r"""
+import base64, glob, hashlib, json, re, shutil, subprocess, sys
+from pathlib import Path
+
+pdf_path = Path(sys.argv[1])
+max_pages = int(sys.argv[2])
+if not pdf_path.is_file():
+    print(json.dumps({"ok": False, "error": f"Không tìm thấy PDF: {pdf_path}"}, ensure_ascii=False))
+    sys.exit(0)
+
+digest = hashlib.sha1(str(pdf_path).encode("utf-8")).hexdigest()[:10]
+out_dir = Path("/tmp/_cr_pdf_sheets")
+out_dir.mkdir(parents=True, exist_ok=True)
+prefix = out_dir / f"doc_{digest}"
+for old in glob.glob(f"{prefix}-*.png"):
+    try:
+        Path(old).unlink()
+    except OSError:
+        pass
+
+total_pages = 0
+if shutil.which("pdfinfo"):
+    pinfo = subprocess.run(["pdfinfo", str(pdf_path)], capture_output=True, text=True)
+    m = re.search(r"^Pages:\s+(\d+)", pinfo.stdout or "", flags=re.M)
+    if m:
+        total_pages = int(m.group(1))
+
+pages_out = []
+if shutil.which("pdftoppm"):
+    proc = subprocess.run(
+        ["pdftoppm", "-png", "-r", "125", "-f", "1", "-l", str(max_pages), str(pdf_path), str(prefix)],
+        capture_output=True,
+        text=True,
+    )
+    rendered_files = sorted(
+        glob.glob(f"{prefix}-*.png"),
+        key=lambda s: int(re.search(r"-(\d+)\.png$", s).group(1)) if re.search(r"-(\d+)\.png$", s) else 0,
+    )
+    for fp in rendered_files[:max_pages]:
+        m = re.search(r"-(\d+)\.png$", fp)
+        pno = int(m.group(1)) if m else (len(pages_out) + 1)
+        raw = Path(fp).read_bytes()
+        pages_out.append({"page": pno, "b64": base64.b64encode(raw).decode("ascii")})
+        try:
+            Path(fp).unlink()
+        except OSError:
+            pass
+else:
+    try:
+        import io as _io
+        import pypdfium2 as pdfium
+        doc = pdfium.PdfDocument(str(pdf_path))
+        total_pages = len(doc)
+        for pno in range(1, min(total_pages, max_pages) + 1):
+            bmp = doc[pno - 1].render(scale=1.7)
+            buf = _io.BytesIO()
+            bmp.to_pil().save(buf, format="PNG")
+            pages_out.append({"page": pno, "b64": base64.b64encode(buf.getvalue()).decode("ascii")})
+    except Exception as e:
+        print(json.dumps({"ok": False, "error": f"Không render được PDF: {e}"}, ensure_ascii=False))
+        sys.exit(0)
+
+if not pages_out:
+    print(json.dumps({"ok": False, "error": "Không có trang PNG nào được tạo"}, ensure_ascii=False))
+    sys.exit(0)
+
+if total_pages < len(pages_out):
+    total_pages = len(pages_out)
+print(json.dumps({"ok": True, "total_pages": total_pages, "pages": pages_out}, ensure_ascii=False))
+"""
+
+
+def stitch_pdf_pages_contact_sheet(
+    page_pngs: list[tuple[int, bytes]],
+    *,
+    total_pages: int,
+    max_side: int = 2200,
+) -> bytes:
+    """Stitch 1..6 rendered PDF pages into a crisp labeled 2x2 / 3x2 contact sheet (~730x1030 px/page)."""
+    if not page_pngs:
+        raise ValueError("page_pngs must not be empty")
+    if len(page_pngs) == 1:
+        return page_pngs[0][1]
+
+    opened: list[tuple[int, Image.Image]] = []
+    for pno, raw in page_pngs:
+        with Image.open(io.BytesIO(raw)) as im:
+            opened.append((pno, im.convert("RGB")))
+
+    n = len(opened)
+    cols = 2 if n <= 4 else 3
+    rows = (n + cols - 1) // cols
+    tw = max(im.width for _, im in opened)
+    th = max(im.height for _, im in opened)
+    banner_h = max(28, th // 30)
+    pad = 12
+    cell_w = tw + pad
+    cell_h = th + banner_h + pad
+
+    canvas: Image.Image = Image.new("RGB", (cols * cell_w + pad, rows * cell_h + pad), (226, 232, 240))
+    draw = ImageDraw.Draw(canvas)
+    shown_total = max(total_pages, n)
+
+    for idx, (pno, page_im) in enumerate(opened):
+        r, c = divmod(idx, cols)
+        x0 = pad + c * cell_w
+        y0 = pad + r * cell_h
+        draw.rectangle([(x0, y0), (x0 + tw, y0 + banner_h)], fill=(15, 23, 42))
+        draw.text((x0 + 10, y0 + 6), f"=== TRANG {pno} / {shown_total} ===", fill=(255, 255, 0))
+        canvas.paste(page_im, (x0, y0 + banner_h))
+
+    longest = max(canvas.size)
+    if longest > max_side:
+        scale = max_side / float(longest)
+        canvas = canvas.resize(
+            (max(1, int(canvas.width * scale)), max(1, int(canvas.height * scale))),
+            Image.Resampling.LANCZOS,
+        )
+
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
 
 
 def compute_visual_diff_ratio(prev_png: bytes, curr_png: bytes, *, threshold: int = 8) -> float:
@@ -221,6 +345,60 @@ class VisionTools:
             )
         return base64.b64decode("".join((res.stdout or "").split()))
 
+    async def _load_image_or_pdf_bytes(
+        self,
+        clean_path: str,
+        *,
+        max_pdf_pages: int = 6,
+    ) -> tuple[bytes, int, int]:
+        """Load raw image bytes, or render 1..max_pdf_pages of a PDF into a stitched contact sheet.
+
+        Returns `(png_bytes, rendered_pages, total_pages)` where non-PDF images return `(bytes, 1, 1)`.
+        """
+        if not clean_path.lower().endswith(".pdf"):
+            raw = await self._read_container_bytes(clean_path)
+            return raw, 1, 1
+
+        encoded = base64.b64encode(_PDF_CONTACT_RENDER_SCRIPT.encode("utf-8")).decode("ascii")
+        cmd = (
+            f"python3 -c \"import base64, sys; "
+            f"exec(base64.b64decode('{encoded}').decode())\" "
+            f"{json.dumps(clean_path)} {max_pdf_pages}"
+        )
+        res = await self.environment.exec(cmd, timeout_sec=45)
+        if res.return_code == 0 and (res.stdout or "").strip():
+            lines = [ln for ln in (res.stdout or "").splitlines() if ln.strip()]
+            try:
+                payload = json.loads(lines[-1])
+            except ValueError:
+                payload = {"ok": False}
+            if payload.get("ok") and payload.get("pages"):
+                pages_raw = [
+                    (int(it["page"]), base64.b64decode(it["b64"]))
+                    for it in payload["pages"]
+                ]
+                total_pages = int(payload.get("total_pages") or len(pages_raw))
+                sheet_bytes = stitch_pdf_pages_contact_sheet(
+                    pages_raw,
+                    total_pages=total_pages,
+                    max_side=2200,
+                )
+                return sheet_bytes, len(pages_raw), total_pages
+
+        # Legacy single-page fallback if inline script failed unexpectedly
+        digest = hashlib.sha1(clean_path.encode("utf-8")).hexdigest()[:10]
+        out_prefix = f"/tmp/_cr_pdf_img_{digest}"
+        safe_pdf = clean_path.replace("\\", "\\\\").replace("'", "\\'")
+        render_cmd = (
+            f"python3 -c \"import subprocess; "
+            f"subprocess.run(['pdftoppm','-png','-r','150','-f','1','-l','1','-singlefile','{safe_pdf}','{out_prefix}'], check=True)\""
+        )
+        r = await self.environment.exec(render_cmd, timeout_sec=30)
+        if r.return_code != 0:
+            raise RuntimeError(f"Không render được PDF `{clean_path}`")
+        raw_p1 = await self._read_container_bytes(f"{out_prefix}.png")
+        return raw_p1, 1, 1
+
     async def inspect_image(
         self,
         path: str,
@@ -228,7 +406,7 @@ class VisionTools:
         crop: list[int] | list[float] | None = None,
         high_precision: bool = False,
     ) -> ToolResult:
-        """Inspect an image inside the container using an isolated Vision LLM call."""
+        """Inspect an image (or 1..6 page scanned PDF contact sheet) using an isolated Vision LLM call."""
         if not path or not path.strip():
             return ToolResult(tool_name="inspect_image", ok=False, output="Lỗi: thiếu đường dẫn ảnh `path`.")
         if not question or not question.strip():
@@ -236,22 +414,11 @@ class VisionTools:
 
         clean_path = path.strip()
         try:
-            # Gracefully handle accidental .pdf paths passed to inspect_image / inspect_images_batch
-            if clean_path.lower().endswith(".pdf"):
-                digest = hashlib.sha1(clean_path.encode("utf-8")).hexdigest()[:10]
-                out_prefix = f"/tmp/_cr_pdf_img_{digest}"
-                safe_pdf = clean_path.replace("\\", "\\\\").replace("'", "\\'")
-                render_cmd = (
-                    f"python3 -c \"import subprocess; "
-                    f"subprocess.run(['pdftoppm','-png','-r','150','-f','1','-l','1','-singlefile','{safe_pdf}','{out_prefix}'], check=True)\""
-                )
-                r = await self.environment.exec(render_cmd, timeout_sec=30)
-                if r.return_code != 0:
-                    raise RuntimeError(f"Không render được trang 1 của PDF `{clean_path}`")
-                clean_path = f"{out_prefix}.png"
-
-            raw_bytes = await self._read_container_bytes(clean_path)
-            max_side = 1600 if high_precision else 1440
+            raw_bytes, rendered_pages, total_pages = await self._load_image_or_pdf_bytes(clean_path)
+            if rendered_pages > 1 and crop is None:
+                max_side = 2200
+            else:
+                max_side = 1600 if high_precision else 1440
             data_url, (w, h) = prepare_image_data_url(raw_bytes, crop=crop, max_side=max_side)
         except Exception as exc:
             return ToolResult(
@@ -260,13 +427,20 @@ class VisionTools:
                 output=f"Lỗi đọc/xử lý ảnh `{path}`: {exc}",
             )
 
+        q_text = question.strip()
+        if rendered_pages > 1:
+            q_text = (
+                f"[Tài liệu PDF scan ghép {rendered_pages}/{total_pages} trang theo thứ tự TRANG 1..{rendered_pages} — "
+                f"hãy đọc đầy đủ mọi trang]:\n{q_text}"
+            )
+
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": _VISION_SYSTEM_PROMPT},
             {
                 "role": "user",
                 "content": [
                     {"type": "image_url", "image_url": {"url": data_url}},
-                    {"type": "text", "text": question.strip()},
+                    {"type": "text", "text": q_text},
                 ],
             },
         ]
@@ -283,7 +457,7 @@ class VisionTools:
         else:
             tier = ModelTier.SWIFT
             effort = None
-            max_tok = 4096
+            max_tok = 6144 if rendered_pages > 1 else 4096
         result = await self.router.complete(
             tier=tier,
             messages=messages,
@@ -295,12 +469,22 @@ class VisionTools:
             allow_pro_bypass=not high_precision,
         )
         answer = (result.content or "").strip() or "(mô hình không trả về nội dung văn bản)"
-        header = f"[inspect_image: {path} ({w}x{h}) via {result.model}]"
+        pages_note = (
+            f", trang 1..{rendered_pages}/{total_pages}"
+            if rendered_pages > 1
+            else ""
+        )
+        extra_pages_hint = (
+            f"\n(Lưu ý: tệp có {total_pages} trang, đã hiển thị trang 1..{rendered_pages}; dùng `read_pdf(path=..., pages='{rendered_pages + 1}-{total_pages}')` nếu cần đọc tiếp.)"
+            if total_pages > rendered_pages
+            else ""
+        )
+        header = f"[inspect_image: {path} ({w}x{h}{pages_note}) via {result.model}]"
         return ToolResult(
             tool_name="inspect_image",
             ok=True,
-            output=f"{header}\n{answer}",
-            metadata={"model": result.model, "width": w, "height": h},
+            output=f"{header}\n{answer}{extra_pages_hint}",
+            metadata={"model": result.model, "width": w, "height": h, "pages": rendered_pages},
         )
 
     async def inspect_image_group(
@@ -326,23 +510,12 @@ class VisionTools:
             item_q = entry[2].strip() if len(entry) >= 3 and entry[2] else ""
             clean_path = raw_path.strip()
             try:
-                if clean_path.lower().endswith(".pdf"):
-                    digest = hashlib.sha1(clean_path.encode("utf-8")).hexdigest()[:10]
-                    out_prefix = f"/tmp/_cr_pdf_img_{digest}"
-                    safe_pdf = clean_path.replace("\\", "\\\\").replace("'", "\\'")
-                    render_cmd = (
-                        f"python3 -c \"import subprocess; "
-                        f"subprocess.run(['pdftoppm','-png','-r','150','-f','1','-l','1','-singlefile','{safe_pdf}','{out_prefix}'], check=True)\""
-                    )
-                    r = await self.environment.exec(render_cmd, timeout_sec=30)
-                    if r.return_code != 0:
-                        raise RuntimeError(f"Không render được trang 1 của PDF `{clean_path}`")
-                    clean_path = f"{out_prefix}.png"
-
-                raw_bytes = await self._read_container_bytes(clean_path)
-                data_url, (w, h) = prepare_image_data_url(raw_bytes, max_side=max_side)
+                raw_bytes, rendered_pages, total_pages = await self._load_image_or_pdf_bytes(clean_path)
+                eff_max_side = 1900 if rendered_pages > 1 else max_side
+                data_url, (w, h) = prepare_image_data_url(raw_bytes, max_side=eff_max_side)
+                p_tag = f", trang 1..{rendered_pages}/{total_pages}" if rendered_pages > 1 else ""
                 q_suffix = f" | Câu hỏi riêng: {item_q}" if item_q and item_q != question.strip() else ""
-                content_parts.append({"type": "text", "text": f"--- {label} ({w}x{h}){q_suffix} ---"})
+                content_parts.append({"type": "text", "text": f"--- {label} ({w}x{h}{p_tag}){q_suffix} ---"})
                 content_parts.append({"type": "image_url", "image_url": {"url": data_url}})
                 loaded_labels.append(label)
                 if q_suffix:
@@ -445,13 +618,16 @@ class VisionTools:
                 parsed_entries.append((i, img_path, item_q, crop, item_hp))
 
         # Smart Multi-Image Packing (3 images/call) whenever:
-        # 1) All entries have valid paths and NO custom crop regions, AND
-        # 2) Either routine OCR (>= 4 images, even with per-item questions!) OR
-        #    large bulk high_precision batches (>= 6 uncropped scanned pages -> V Pro low + 8192 tok).
+        # 1) All entries are standard single images (not multi-page `.pdf` contact sheets, which already
+        #    stitch up to 6 pages at 2200px into 1 image and deserve their own dedicated Vision call),
+        # 2) No custom crop regions, AND either routine OCR (>= 4 images) or bulk high-precision (>= 6 images;
+        #    small 2..5 handwritten invoice batches with high_precision=True stay 1600px 1-image/call).
         all_packable_paths = all(crop is None and bool(p) for _, p, _, crop, _ in parsed_entries)
+        any_pdf = any(p.lower().endswith(".pdf") for _, p, _, _, _ in parsed_entries)
         any_hp = any(hp for _, _, _, _, hp in parsed_entries) or high_precision
         can_pack = (
             all_packable_paths
+            and (not any_pdf)
             and ((len(parsed_entries) >= 4 and not any_hp) or (len(parsed_entries) >= 6))
         )
 

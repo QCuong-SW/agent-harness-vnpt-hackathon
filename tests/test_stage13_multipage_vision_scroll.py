@@ -93,8 +93,8 @@ async def test_multipage_scanned_pdf_packs_4_pages_into_1_vision_call() -> None:
     res = await docs.read_pdf("/app/chia_se/tl_4pages.pdf")
     assert res.ok is True
     assert "ALL_4_PAGES_READ" in res.output
-    # 4 scanned pages safely packed into 3 + 1 concurrent Vision calls (8192-token ceiling, crisp 1350px)
-    assert sorted(image_counts_per_call) == [1, 3]
+    # 4 scanned pages packed into 1 single Vision call (8192-token ceiling, crisp 1350px)
+    assert image_counts_per_call == [4]
 
 
 async def test_inspect_images_batch_packs_routine_bulk_images_3_per_call() -> None:

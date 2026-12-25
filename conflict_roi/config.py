@@ -64,7 +64,7 @@ class HarnessConfig:
 
     task_timeout_sec: float = 600.0
     soft_deadline_sec: float = 465.0
-    llm_timeout_sec: float = 30.0
+    llm_timeout_sec: float = 38.0
     llm_max_retries: int = 0
     pro_cooldown_sec: float = 45.0
     max_concurrent_llm_calls: int = 3
@@ -87,7 +87,7 @@ class HarnessConfig:
         return cls(
             task_timeout_sec=task_timeout,
             soft_deadline_sec=soft_deadline,
-            llm_timeout_sec=_env_float("CONFLICT_ROI_LLM_TIMEOUT_SEC", 30.0, minimum=10.0),
+            llm_timeout_sec=_env_float("CONFLICT_ROI_LLM_TIMEOUT_SEC", 38.0, minimum=10.0),
             llm_max_retries=_env_int("CONFLICT_ROI_LLM_MAX_RETRIES", 0, minimum=0),
             pro_cooldown_sec=_env_float("CONFLICT_ROI_PRO_COOLDOWN_SEC", 45.0, minimum=5.0),
             max_concurrent_llm_calls=_env_int("CONFLICT_ROI_MAX_CONCURRENT_LLM", 3, minimum=1),

@@ -248,33 +248,60 @@ def draw_coordinate_grid(
         base = img.convert("RGBA")
         orig_w, orig_h = base.size
 
+        # Compute crop box upfront so X/Y coordinate labels are always drawn INSIDE the visible viewport!
+        crop_box: tuple[int, int, int, int] | None = None
+        if crop and len(crop) == 4:
+            x1, y1, x2, y2 = crop
+            if all(0.0 <= float(v) <= 1.0 for v in (x1, y1, x2, y2)) and float(x2) <= 1.0 and float(y2) <= 1.0:
+                px1, py1 = int(float(x1) * orig_w), int(float(y1) * orig_h)
+                px2, py2 = int(float(x2) * orig_w), int(float(y2) * orig_h)
+            else:
+                px1, py1, px2, py2 = int(x1), int(y1), int(x2), int(y2)
+            px1 = max(0, min(px1, orig_w - 1))
+            py1 = max(0, min(py1, orig_h - 1))
+            px2 = max(px1 + 1, min(px2, orig_w))
+            py2 = max(py1 + 1, min(py2, orig_h))
+            crop_box = (px1, py1, px2, py2)
+
         if show_grid:
             overlay = Image.new("RGBA", (orig_w, orig_h), (0, 0, 0, 0))
             draw = ImageDraw.Draw(overlay)
             grid_color = (255, 0, 0, 55)
-            sub_grid_color = (0, 140, 255, 30)
-            label_bg = (0, 0, 0, 175)
-            label_fg = (255, 255, 0, 240)
+            sub_grid_color = (0, 140, 255, 35)
+            label_bg = (0, 0, 0, 185)
+            label_fg = (255, 255, 0, 245)
+            sub_label_fg = (125, 211, 252, 240)
 
+            vx1, vy1 = (crop_box[0], crop_box[1]) if crop_box else (0, 0)
+            vx2, vy2 = (crop_box[2], crop_box[3]) if crop_box else (orig_w, orig_h)
             half_step = max(25, step // 2)
+
             for x in range(half_step, orig_w, step):
                 draw.line([(x, 0), (x, orig_h)], fill=sub_grid_color, width=1)
+                if crop_box and vx1 < x < vx2 - 20:
+                    tag = str(x)
+                    draw.rectangle([(x + 2, vy1 + 2), (x + 2 + len(tag) * 6 + 4, vy1 + 14)], fill=label_bg)
+                    draw.text((x + 4, vy1 + 3), tag, fill=sub_label_fg)
             for y in range(half_step, orig_h, step):
                 draw.line([(0, y), (orig_w, y)], fill=sub_grid_color, width=1)
+                if crop_box and vy1 < y < vy2 - 14:
+                    tag = str(y)
+                    draw.rectangle([(vx1 + 2, y + 2), (vx1 + 2 + len(tag) * 6 + 4, y + 14)], fill=label_bg)
+                    draw.text((vx1 + 4, y + 3), tag, fill=sub_label_fg)
 
             for x in range(0, orig_w, step):
                 draw.line([(x, 0), (x, orig_h)], fill=grid_color, width=1)
-                if x > 0:
+                if x > vx1 and x < vx2 - 20:
                     tag = str(x)
-                    draw.rectangle([(x + 2, 2), (x + 2 + len(tag) * 7 + 4, 15)], fill=label_bg)
-                    draw.text((x + 4, 3), tag, fill=label_fg)
+                    draw.rectangle([(x + 2, vy1 + 2), (x + 2 + len(tag) * 7 + 4, vy1 + 15)], fill=label_bg)
+                    draw.text((x + 4, vy1 + 3), tag, fill=label_fg)
 
             for y in range(0, orig_h, step):
                 draw.line([(0, y), (orig_w, y)], fill=grid_color, width=1)
-                if y > 0:
+                if y > vy1 and y < vy2 - 14:
                     tag = str(y)
-                    draw.rectangle([(2, y + 2), (2 + len(tag) * 7 + 4, y + 15)], fill=label_bg)
-                    draw.text((4, y + 3), tag, fill=label_fg)
+                    draw.rectangle([(vx1 + 2, y + 2), (vx1 + 2 + len(tag) * 7 + 4, y + 15)], fill=label_bg)
+                    draw.text((vx1 + 4, y + 3), tag, fill=label_fg)
 
             if last_click is not None:
                 cx, cy = int(last_click[0]), int(last_click[1])
@@ -287,18 +314,8 @@ def draw_coordinate_grid(
             base = Image.alpha_composite(base, overlay)
 
         rgb = base.convert("RGB")
-        if crop and len(crop) == 4:
-            x1, y1, x2, y2 = crop
-            if all(0.0 <= float(v) <= 1.0 for v in (x1, y1, x2, y2)) and float(x2) <= 1.0 and float(y2) <= 1.0:
-                px1, py1 = int(float(x1) * orig_w), int(float(y1) * orig_h)
-                px2, py2 = int(float(x2) * orig_w), int(float(y2) * orig_h)
-            else:
-                px1, py1, px2, py2 = int(x1), int(y1), int(x2), int(y2)
-            px1 = max(0, min(px1, orig_w - 1))
-            py1 = max(0, min(py1, orig_h - 1))
-            px2 = max(px1 + 1, min(px2, orig_w))
-            py2 = max(py1 + 1, min(py2, orig_h))
-            rgb = rgb.crop((px1, py1, px2, py2))
+        if crop_box is not None:
+            rgb = rgb.crop(crop_box)
             # Upscale tiny GUI crop regions (table IDs, PDF lines, buttons) for razor-sharp VLM reading
             cw, ch = rgb.size
             if max(cw, ch) < 720:

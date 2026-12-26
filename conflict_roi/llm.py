@@ -281,13 +281,13 @@ class VNPTLLMRouter:
             base = float(timeout_override)
         elif candidate_tier == ModelTier.PRO:
             if eff_reasoning in ("medium", "high", "xhigh"):
-                base = max(self.config.llm_timeout_sec + 7.0, 40.0)
+                base = max(self.config.llm_timeout_sec + 8.0, 40.0)
             else:
                 base = self.config.llm_timeout_sec
         elif eff_thinking:
-            base = max(36.0, self.config.llm_timeout_sec - 2.0)
+            base = max(32.0, self.config.llm_timeout_sec - 2.0)
         else:
-            base = min(30.0, self.config.llm_timeout_sec)
+            base = min(28.0, self.config.llm_timeout_sec)
 
         if remaining is not None:
             if 55.0 < remaining <= 120.0:
@@ -430,8 +430,8 @@ class VNPTLLMRouter:
             max_timeout_attempts = (
                 1
                 if (
-                    (remaining is not None and remaining <= 240.0)
-                    or (candidate_tier == ModelTier.PRO and self._pro_timeout_count >= 2)
+                    (remaining is not None and remaining <= 300.0)
+                    or (candidate_tier == ModelTier.PRO and self._pro_timeout_count >= 1)
                 )
                 else 2
             )

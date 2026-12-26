@@ -185,21 +185,35 @@ class ContextManager:
         }
         return [*head, *kept_head_turns, notice, *kept_tail]
 
+    @staticmethod
+    def _is_protected_regulation_turn(group: list[dict[str, Any]]) -> bool:
+        """Never compact turns that read core regulation/policy files under `/app/files/`."""
+        for msg in group:
+            for tc in msg.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                name = str(fn.get("name") or "")
+                args = str(fn.get("arguments") or "").lower()
+                if name in ("read_pdf", "inspect_image") and "/app/files/" in args and any(
+                    kw in args for kw in ("quy_che", "quy_uoc", "chinh_sach", "phu_luc", "huong_dan")
+                ):
+                    return True
+        return False
+
     async def compress_middle_with_flash(
         self,
         messages: list[dict[str, Any]],
         router: Any,
         *,
-        token_threshold: int = 28000,
+        token_threshold: int = 44000,
         keep_recent_turns: int = 4,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Use V Flash (128K ctx, x1 cost, 80K/120K TPM bucket) to compact middle turns into <working_state>.
 
         Preserves 100% verbatim:
         - `messages[:2]` (system + initial task prompt & recon)
-        - First `self.protect_initial_turns` atomic turns (regulation PDFs & initial schema reads)
+        - First `self.protect_initial_turns` atomic turns AND any regulation/policy reads under `/app/files/`
         - Last `keep_recent_turns` atomic turns (active code/GUI context & exact tool-call pairs)
-        Slashes V Pro (x4) O(N^2) prompt tokens by 40-65% on long 20-40 step tasks without losing facts.
+        Only triggers near the real context ceiling (>= 44K est tokens) so mid-task facts are never lost.
         """
         cleaned = self.prune_images(messages)
         before_est = self.estimate_total_tokens(cleaned)
@@ -213,7 +227,11 @@ class ContextManager:
         if len(groups) < protected_head + keep_recent_turns + 2:
             return cleaned, False
 
-        middle_groups = groups[protected_head : len(groups) - keep_recent_turns]
+        raw_middle = groups[protected_head : len(groups) - keep_recent_turns]
+        kept_reg_groups = [g for g in raw_middle if self._is_protected_regulation_turn(g)]
+        middle_groups = [g for g in raw_middle if not self._is_protected_regulation_turn(g)]
+        if len(middle_groups) < 2:
+            return cleaned, False
         serialized_chunks: list[str] = []
         total_chars = 0
         for g_idx, grp in enumerate(middle_groups, start=1):
@@ -288,16 +306,18 @@ class ContextManager:
             return cleaned, False
 
         kept_head_msgs = [m for grp in groups[:protected_head] for m in grp]
+        kept_reg_msgs = [m for grp in kept_reg_groups for m in grp]
         kept_tail_msgs = [m for grp in groups[-keep_recent_turns:] for m in grp]
         state_msg = {
             "role": "user",
             "content": (
                 f"[BẢN GHI TRẠNG THÁI ĐÃ CÔ ĐỌNG TỪ {len(middle_groups)} LƯỢT GIỮA BỞI V-FLASH — "
-                "GIỮ NGUYÊN SỐ LIỆU & KHÔNG LẶP LẠI THAO TÁC POST/EMAIL/GUI ĐÃ THỰC HIỆN]\n"
+                "TẤT CẢ QUY CHẾ & TÀI LIỆU DƯỚI ĐÂY ĐÃ ĐỌC XONG, TUYỆT ĐỐI KHÔNG ĐỌC LẠI PDF/ẢNH CŨ "
+                "VÀ KHÔNG LẶP LẠI THAO TÁC POST/EMAIL/GUI ĐÃ THỰC HIỆN]\n"
                 f"<working_state>\n{digest}\n</working_state>"
             ),
         }
-        compacted = [*head, *kept_head_msgs, state_msg, *kept_tail_msgs]
+        compacted = [*head, *kept_head_msgs, *kept_reg_msgs, state_msg, *kept_tail_msgs]
         after_est = self.estimate_total_tokens(compacted)
         if after_est >= before_est - 1500:
             return cleaned, False

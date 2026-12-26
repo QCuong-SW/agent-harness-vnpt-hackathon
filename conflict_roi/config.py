@@ -64,13 +64,13 @@ class HarnessConfig:
 
     task_timeout_sec: float = 600.0
     soft_deadline_sec: float = 465.0
-    llm_timeout_sec: float = 38.0
+    llm_timeout_sec: float = 34.0
     llm_max_retries: int = 0
     pro_cooldown_sec: float = 45.0
     max_concurrent_llm_calls: int = 3
-    flash_compress_token_threshold: int = 28000
-    max_steps: int = 45
-    max_gui_steps: int = 55
+    flash_compress_token_threshold: int = 44000
+    max_steps: int = 55
+    max_gui_steps: int = 65
     max_gui_images: int = 4
     max_stdout_chars: int = 5000
     shell_timeout_sec: int = 60
@@ -87,13 +87,13 @@ class HarnessConfig:
         return cls(
             task_timeout_sec=task_timeout,
             soft_deadline_sec=soft_deadline,
-            llm_timeout_sec=_env_float("CONFLICT_ROI_LLM_TIMEOUT_SEC", 38.0, minimum=10.0),
+            llm_timeout_sec=_env_float("CONFLICT_ROI_LLM_TIMEOUT_SEC", 34.0, minimum=10.0),
             llm_max_retries=_env_int("CONFLICT_ROI_LLM_MAX_RETRIES", 0, minimum=0),
             pro_cooldown_sec=_env_float("CONFLICT_ROI_PRO_COOLDOWN_SEC", 45.0, minimum=5.0),
             max_concurrent_llm_calls=_env_int("CONFLICT_ROI_MAX_CONCURRENT_LLM", 3, minimum=1),
-            flash_compress_token_threshold=_env_int("CONFLICT_ROI_FLASH_COMPRESS_TOKENS", 28000, minimum=8000),
-            max_steps=_env_int("CONFLICT_ROI_MAX_STEPS", 45, minimum=1),
-            max_gui_steps=_env_int("CONFLICT_ROI_MAX_GUI_STEPS", 55, minimum=1),
+            flash_compress_token_threshold=_env_int("CONFLICT_ROI_FLASH_COMPRESS_TOKENS", 44000, minimum=8000),
+            max_steps=_env_int("CONFLICT_ROI_MAX_STEPS", 55, minimum=1),
+            max_gui_steps=_env_int("CONFLICT_ROI_MAX_GUI_STEPS", 65, minimum=1),
             max_gui_images=_env_int("CONFLICT_ROI_MAX_GUI_IMAGES", 4, minimum=1),
             max_stdout_chars=_env_int("CONFLICT_ROI_MAX_STDOUT_CHARS", 5000, minimum=500),
             shell_timeout_sec=_env_int("CONFLICT_ROI_SHELL_TIMEOUT_SEC", 60, minimum=5),

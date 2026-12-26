@@ -36,9 +36,9 @@ def _ok_response(model: str, text: str = "OK") -> Any:
 def test_config_v230_defaults() -> None:
     cfg = HarnessConfig()
     assert cfg.soft_deadline_sec == 465.0
-    assert cfg.llm_timeout_sec == 38.0
+    assert cfg.llm_timeout_sec == 34.0
     assert cfg.max_concurrent_llm_calls == 3
-    assert cfg.flash_compress_token_threshold == 28000
+    assert cfg.flash_compress_token_threshold == 44000
 
 
 def test_router_dynamic_timeout_clamps_to_remaining_deadline(tmp_path: Path) -> None:
@@ -55,7 +55,7 @@ def test_router_dynamic_timeout_clamps_to_remaining_deadline(tmp_path: Path) -> 
     )
     assert router._compute_request_timeout(candidate_tier=ModelTier.PRO, eff_reasoning="low", remaining=500.0) == 30.0
     assert router._compute_request_timeout(candidate_tier=ModelTier.PRO, eff_reasoning="medium", remaining=500.0) == 40.0
-    assert router._compute_request_timeout(candidate_tier=ModelTier.SWIFT, eff_reasoning=None, remaining=500.0) == 30.0
+    assert router._compute_request_timeout(candidate_tier=ModelTier.SWIFT, eff_reasoning=None, remaining=500.0) == 28.0
     t_urgent = router._compute_request_timeout(candidate_tier=ModelTier.PRO, eff_reasoning="medium", remaining=40.0)
     assert 6.0 <= t_urgent <= 30.0
 

@@ -309,8 +309,8 @@ class HarnessOrchestrator:
 
             if self.context_manager is not None:
                 if (
-                    flash_compactions < 2
-                    and step >= 9
+                    flash_compactions < 4
+                    and step >= 10
                     and not urgent_flush
                     and remaining > 110.0
                     and hasattr(self.context_manager, "compress_middle_with_flash")

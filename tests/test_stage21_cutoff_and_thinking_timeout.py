@@ -23,33 +23,33 @@ def test_thinking_aware_v_swift_and_v_pro_timeouts(tmp_path: Path) -> None:
         recorder=TrajectoryRecorder(tmp_path),
         client=SimpleNamespace(),  # type: ignore[arg-type]
     )
-    # V Pro (low) gets 38s (avoids aborting 32-36s 2500-token code generation turns)
+    # V Pro (low) gets 34s
     assert (
         router._compute_request_timeout(
             candidate_tier=ModelTier.PRO, eff_reasoning="low", remaining=500.0
         )
-        == 38.0
+        == 34.0
     )
-    # V Pro (medium) gets 45s
+    # V Pro (medium) gets 42s
     assert (
         router._compute_request_timeout(
             candidate_tier=ModelTier.PRO, eff_reasoning="medium", remaining=500.0
         )
-        == 45.0
+        == 42.0
     )
-    # Non-thinking V Swift (routine 3-image / contact-sheet OCR) gets 30s
+    # Non-thinking V Swift (routine 3-image / contact-sheet OCR) gets 28s
     assert (
         router._compute_request_timeout(
             candidate_tier=ModelTier.SWIFT, eff_reasoning=None, remaining=500.0, eff_thinking=False
         )
-        == 30.0
+        == 28.0
     )
-    # Thinking V Swift fallback gets 36s so chain-of-thought is never clipped at 24s
+    # Thinking V Swift fallback gets 32s so chain-of-thought is never clipped
     assert (
         router._compute_request_timeout(
             candidate_tier=ModelTier.SWIFT, eff_reasoning=None, remaining=500.0, eff_thinking=True
         )
-        == 36.0
+        == 32.0
     )
 
 

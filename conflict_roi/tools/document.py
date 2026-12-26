@@ -25,10 +25,12 @@ logger = logging.getLogger(__name__)
 _MAX_VISION_PAGES = 8
 
 
-def page_needs_vision(text: str) -> bool:
-    """Detect whether a single extracted PDF page is scanned, empty, or CID/font-garbled."""
+def page_needs_vision(text: str, *, has_images: bool = False) -> bool:
+    """Detect whether a single extracted PDF page is scanned, watermark-only, empty, or CID-garbled."""
     cleaned = (text or "").strip()
-    if len(cleaned) < 40:
+    if len(cleaned) < 55:
+        return True
+    if has_images and len(cleaned) < 250:
         return True
     if cleaned.count("(cid:") >= 3:
         return True
@@ -95,7 +97,7 @@ try:
             combined = text
             if tables_txt:
                 combined = (combined + "\n[BẢNG]\n" + "\n---\n".join(tables_txt)).strip()
-            pages_out.append({"page": pno, "text": combined})
+            pages_out.append({"page": pno, "text": combined, "has_images": bool(getattr(page, "images", None))})
 except Exception:
     try:
         import pypdf
@@ -323,16 +325,16 @@ class DocumentTools:
         scanned_page_nums = [
             int(p["page"])
             for p in extracted_pages
-            if page_needs_vision(str(p.get("text") or ""))
+            if page_needs_vision(str(p.get("text") or ""), has_images=bool(p.get("has_images")))
         ]
         digital_page_nums = [
             int(p["page"])
             for p in extracted_pages
-            if not page_needs_vision(str(p.get("text") or ""))
+            if not page_needs_vision(str(p.get("text") or ""), has_images=bool(p.get("has_images")))
         ]
 
         has_digital_text = len(digital_page_nums) > 0
-        needs_vision = use_vision or len(scanned_page_nums) > 0
+        needs_vision = use_vision or len(scanned_page_nums) > 0 or len(extracted_pages) == 0
         if not needs_vision:
             formatted = [f"[PDF: {path} | {total_pages} trang | engine={data.get('engine')}]"]
             for p in extracted_pages:
@@ -349,7 +351,7 @@ class DocumentTools:
         # - If use_vision=True on a long digital PDF with 'all', prioritize first 2 + last 2 pages.
         all_requested_nums = [int(p["page"]) for p in extracted_pages]
         if not all_requested_nums:
-            all_requested_nums = list(range(1, total_pages + 1))
+            all_requested_nums = list(range(1, max(1, total_pages) + 1))
 
         if not use_vision and scanned_page_nums:
             selected_nums = scanned_page_nums[:_MAX_VISION_PAGES]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import re
+import time
 
 from harbor.environments.base import BaseEnvironment
 
@@ -48,6 +49,18 @@ class ShellTools:
         self.shell_timeout_sec = shell_timeout_sec
         self.python_timeout_sec = python_timeout_sec
         self._py_counter = 0
+        self._task_deadline_monotonic: float | None = None
+
+    def set_task_deadline(self, deadline_monotonic: float | None) -> None:
+        """Bind tool execution timeouts to the active trial's hard deadline."""
+        self._task_deadline_monotonic = deadline_monotonic
+
+    def _clamp_timeout(self, requested: int) -> int:
+        eff = min(max(5, int(requested)), 240)
+        if self._task_deadline_monotonic is not None:
+            rem = max(0.0, self._task_deadline_monotonic - time.monotonic())
+            eff = min(eff, max(5, int(rem - 13.0)))
+        return eff
 
     def _check_modality_guard(self, tool_name: str, payload: str) -> ToolResult | None:
         """Fail fast (0.01s) when GUI tasks attempt impossible network/X11 bypasses."""
@@ -81,7 +94,7 @@ class ShellTools:
         blocked = self._check_modality_guard("run_shell", command)
         if blocked is not None:
             return blocked
-        eff_timeout = min(max(5, int(timeout_sec or self.shell_timeout_sec)), 240)
+        eff_timeout = self._clamp_timeout(int(timeout_sec or self.shell_timeout_sec))
         try:
             res = await self.environment.exec(command, timeout_sec=eff_timeout)
         except Exception as exc:
@@ -117,7 +130,7 @@ class ShellTools:
         self._py_counter += 1
         script_path = f"/tmp/_cr_step_{self._py_counter}.py"
         encoded = base64.b64encode(code.encode("utf-8")).decode("ascii")
-        eff_timeout = min(max(5, int(timeout_sec or self.python_timeout_sec)), 240)
+        eff_timeout = self._clamp_timeout(int(timeout_sec or self.python_timeout_sec))
 
         cmd = (
             f"python3 -c \"import base64, pathlib; "

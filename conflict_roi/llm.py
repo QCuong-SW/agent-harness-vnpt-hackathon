@@ -259,6 +259,7 @@ class VNPTLLMRouter:
         self._pro_unhealthy_until: float = 0.0
         self._pro_consecutive_infra_fails: int = 0
         self._pro_timeout_count: int = 0
+        self._pro_full_429_exhaustions: int = 0
         self._task_deadline_monotonic: float | None = None
 
     def set_task_deadline(self, deadline_monotonic: float | None) -> None:
@@ -425,10 +426,16 @@ class VNPTLLMRouter:
                 temperature=temperature,
             )
 
-            # Resilient per-key 429 refill schedule on V Pro (3+6+10+15+20 = 54s > VNPT bucket window -> 0 crashes!)
-            # while APITimeoutError (30s hang) stays bounded to at most 1-2 retries right on V Pro.
-            rate_limit_schedule = (3.0, 6.0, 10.0, 15.0, 20.0)
-            max_rate_limit_attempts = 6 if candidate_tier == ModelTier.PRO else 3
+            # Resilient per-key 429 refill schedule on V Pro (3+6+10+15+20 = 54s > VNPT bucket window -> 0 crashes!).
+            # If V Pro already exhausted ALL 6/6 attempts (~54s) TWICE in this trial (hard daily quota lock / outage),
+            # cap further V Pro 429 retries to 2 attempts (~2.5s) so the task spills cleanly to V Swift (thinking=True)
+            # instead of sleeping 54s x 10 steps to death!
+            if candidate_tier == ModelTier.PRO and self._pro_full_429_exhaustions >= 2:
+                rate_limit_schedule: tuple[float, ...] = (2.5,)
+                max_rate_limit_attempts = 2
+            else:
+                rate_limit_schedule = (3.0, 6.0, 10.0, 15.0, 20.0)
+                max_rate_limit_attempts = 6 if candidate_tier == ModelTier.PRO else 3
             max_timeout_attempts = (
                 1
                 if (
@@ -455,6 +462,8 @@ class VNPTLLMRouter:
                             **req_kwargs,
                             timeout=req_timeout,
                         )
+                    if candidate_tier == ModelTier.PRO:
+                        self._pro_full_429_exhaustions = 0
                     result = self._parse_response(response, candidate_tier, model_id)
                     self.recorder.record(result, tag=tag)
 
@@ -523,6 +532,12 @@ class VNPTLLMRouter:
                                 )
                                 await asyncio.sleep(delay)
                                 continue
+                            if (
+                                candidate_tier == ModelTier.PRO
+                                and rate_limit_failures >= max_rate_limit_attempts
+                                and max_rate_limit_attempts >= 6
+                            ):
+                                self._pro_full_429_exhaustions += 1
                             logger.warning(
                                 "Rate limit 429 exhausted on %s (%d attempts); switching tier immediately",
                                 model_id,

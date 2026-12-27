@@ -17,6 +17,15 @@ class ToolRegistry:
     def __init__(self) -> None:
         self._schemas: list[dict[str, Any]] = []
         self._handlers: dict[str, ToolHandler] = {}
+        self._deadline_targets: list[Any] = []
+
+    def bind_deadline_target(self, target: Any) -> None:
+        if hasattr(target, "set_task_deadline") and target not in self._deadline_targets:
+            self._deadline_targets.append(target)
+
+    def set_task_deadline(self, deadline_monotonic: float | None) -> None:
+        for target in self._deadline_targets:
+            target.set_task_deadline(deadline_monotonic)
 
     def register(
         self,
@@ -92,6 +101,7 @@ class ToolRegistry:
 
 def register_core_shell_tools(registry: ToolRegistry, shell_tools: Any) -> None:
     """Register Stage 1 Code-First tools (run_python + run_shell)."""
+    registry.bind_deadline_target(shell_tools)
     registry.register(
         name="run_python",
         description=(
@@ -211,9 +221,9 @@ def register_document_and_vision_tools(
     registry.register(
         name="inspect_images_batch",
         description=(
-            "Soi song song nhiều tệp ảnh chứng từ/hóa đơn/trang tài liệu (tối đa 16 ảnh/lần) "
-            "bằng Vision sub-agent tách biệt ngữ cảnh — NHANH GẤP 4 LẦN so với gọi lẻ `inspect_image` từng ảnh. "
-            "LUÔN ƯU TIÊN DÙNG khi cần đọc từ 2 tệp ảnh trở lên."
+            "Soi song song nhiều tệp ảnh chứng từ/hóa đơn hoặc tệp PDF scan 1–6 trang (tối đa 16 tệp/lần) "
+            "bằng Vision sub-agent tách biệt ngữ cảnh — NHANH GẤP 4 LẦN so với gọi lẻ `inspect_image` từng tệp. "
+            "LUÔN ƯU TIÊN DÙNG khi cần đọc từ 2 tệp ảnh hoặc nhiều tệp PDF scan trở lên."
         ),
         parameters={
             "type": "object",
@@ -223,17 +233,21 @@ def register_document_and_vision_tools(
                     "items": {
                         "type": "object",
                         "properties": {
-                            "path": {"type": "string", "description": "Đường dẫn tuyệt đối tới tệp ảnh."},
-                            "question": {"type": "string", "description": "Câu hỏi riêng cho ảnh này (tùy chọn)."},
+                            "path": {"type": "string", "description": "Đường dẫn tuyệt đối tới tệp ảnh hoặc PDF scan."},
+                            "question": {"type": "string", "description": "Câu hỏi riêng cho tệp này (tùy chọn)."},
                             "crop": {
                                 "type": "array",
                                 "items": {"type": "number"},
                                 "description": "Vùng cắt [x1, y1, x2, y2] (tùy chọn).",
                             },
+                            "high_precision": {
+                                "type": "boolean",
+                                "description": "Đặt true riêng cho tệp viết tay/chữ mờ (tùy chọn).",
+                            },
                         },
                         "required": ["path"],
                     },
-                    "description": "Danh sách các ảnh cần đọc song song.",
+                    "description": "Danh sách các tệp ảnh hoặc PDF scan cần đọc song song.",
                 },
                 "question": {
                     "type": "string",

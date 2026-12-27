@@ -115,6 +115,12 @@ except Exception:
             raw_pages = proc.stdout.split("\x0c")
             if raw_pages and not raw_pages[-1].strip():
                 raw_pages.pop()
+            if shutil.which("pdfinfo"):
+                import re as _re
+                pinfo = subprocess.run(["pdfinfo", str(pdf_path)], capture_output=True, text=True)
+                m_pg = _re.search(r"^Pages:\s+(\d+)", pinfo.stdout or "", flags=_re.M)
+                if m_pg and int(m_pg.group(1)) > len(raw_pages):
+                    raw_pages.extend([""] * (int(m_pg.group(1)) - len(raw_pages)))
             total_pages = len(raw_pages)
             selected = parse_pages(pages_spec, max(1, total_pages))
             for pno in selected:
@@ -249,16 +255,26 @@ try:
                 parts.append("\n".join(lines))
         text = "\n\n".join(parts)
     elif ext == ".eml":
+        import html as _html, re as _re
         msg = email.message_from_bytes(p.read_bytes(), policy=email.policy.default)
         hdr = f"From: {msg.get('From','')}\nTo: {msg.get('To','')}\nDate: {msg.get('Date','')}\nSubject: {msg.get('Subject','')}\n\n"
-        body_parts = []
+        body_parts, html_parts = [], []
         if msg.is_multipart():
             for part in msg.walk():
-                if part.get_content_type() == "text/plain" and not part.get_filename():
-                    body_parts.append(str(part.get_content()))
+                if not part.get_filename():
+                    if part.get_content_type() == "text/plain":
+                        body_parts.append(str(part.get_content()))
+                    elif part.get_content_type() == "text/html":
+                        html_parts.append(str(part.get_content()))
         else:
-            body_parts.append(str(msg.get_content()))
-        text = hdr + "\n".join(body_parts)
+            if msg.get_content_type() == "text/html":
+                html_parts.append(str(msg.get_content()))
+            else:
+                body_parts.append(str(msg.get_content()))
+        btxt = "\n".join(body_parts).strip()
+        if not btxt and html_parts:
+            btxt = "\n".join(_html.unescape(_re.sub(r"<[^>]+>", " ", h)) for h in html_parts).strip()
+        text = hdr + btxt
     else:
         text = p.read_text(encoding="utf-8", errors="replace")
     truncated = len(text) > max_chars

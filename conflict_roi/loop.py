@@ -224,8 +224,11 @@ class HarnessOrchestrator:
         context: AgentContext,
     ) -> None:
         start_time = time.monotonic()
+        deadline = start_time + self.config.task_timeout_sec
         if hasattr(self.router, "set_task_deadline"):
-            self.router.set_task_deadline(start_time + self.config.task_timeout_sec)
+            self.router.set_task_deadline(deadline)
+        if hasattr(self.registry, "set_task_deadline"):
+            self.registry.set_task_deadline(deadline)
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": build_system_prompt(recon.mode)},
             {"role": "user", "content": build_initial_user_message(instruction, recon)},

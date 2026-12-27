@@ -18,7 +18,7 @@ from harbor.environments.base import BaseEnvironment
 
 from conflict_roi.models import ModelTier, ToolResult
 from conflict_roi.tools.shell import truncate_output
-from conflict_roi.tools.vision import VisionTools
+from conflict_roi.tools.vision import VisionTools, is_cacheable_source_path
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +284,7 @@ class DocumentTools:
         self.environment = environment
         self.vision_tools = vision_tools
         self.max_output_chars = max_output_chars
+        self._pdf_cache: dict[tuple[str, str, bool, str], ToolResult] = {}
 
     async def _run_inline_script(self, script: str, args: list[str], timeout_sec: int = 60) -> dict[str, Any]:
         encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
@@ -312,7 +313,24 @@ class DocumentTools:
         if not path or not path.strip():
             return ToolResult(tool_name="read_pdf", ok=False, output="Lỗi: thiếu đường dẫn `path`.")
 
-        data = await self._run_inline_script(_PDF_EXTRACT_SCRIPT, [path.strip(), pages or "all"])
+        clean_path = path.strip()
+        pages_norm = (pages or "all").strip().lower() or "all"
+        q_norm = " ".join((question or "").strip().lower().split())
+        cacheable = is_cacheable_source_path(clean_path)
+        cache_key = (clean_path, pages_norm, bool(use_vision), q_norm)
+        if cacheable:
+            cached = self._pdf_cache.get(cache_key)
+            if cached is None and not use_vision:
+                cached = self._pdf_cache.get((clean_path, pages_norm, True, q_norm))
+            if cached is not None:
+                return ToolResult(
+                    tool_name="read_pdf",
+                    ok=True,
+                    output=f"[Cache phiên — tệp PDF này đã được đọc trước đó, không cần đọc lặp]\n{cached.output}",
+                    metadata={**cached.metadata, "cached": True},
+                )
+
+        data = await self._run_inline_script(_PDF_EXTRACT_SCRIPT, [clean_path, pages or "all"])
         if not data.get("ok"):
             return ToolResult(
                 tool_name="read_pdf",
@@ -339,12 +357,34 @@ class DocumentTools:
             formatted = [f"[PDF: {path} | {total_pages} trang | engine={data.get('engine')}]"]
             for p in extracted_pages:
                 formatted.append(f"--- Trang {p['page']} ---\n{p.get('text') or '(trống)'}")
-            return ToolResult(
+            text_res = ToolResult(
                 tool_name="read_pdf",
                 ok=True,
                 output=truncate_output("\n".join(formatted), self.max_output_chars),
                 metadata={"total_pages": total_pages, "mode": "text"},
             )
+            if cacheable:
+                self._pdf_cache[cache_key] = text_res
+            return text_res
+
+        # Reuse full-document Vision OCR if inspect_images_batch / inspect_image already extracted all pages
+        if (
+            cacheable
+            and not has_digital_text
+            and not use_vision
+            and pages_norm in ("all", "*")
+            and not q_norm
+            and clean_path in getattr(self.vision_tools, "_full_pdf_ocr_cache", {})
+        ):
+            prior = self.vision_tools._full_pdf_ocr_cache[clean_path]
+            reused = ToolResult(
+                tool_name="read_pdf",
+                ok=True,
+                output=f"[Cache phiên — tệp PDF scan này đã được OCR đầy đủ qua Vision trước đó]\n{prior.output}",
+                metadata={"total_pages": total_pages, "mode": "vision", "cached": True},
+            )
+            self._pdf_cache[cache_key] = reused
+            return reused
 
         # Select pages for Vision rendering:
         # - If use_vision=False and only some pages are scanned/garbled, Vision-OCR ONLY those pages!
@@ -447,12 +487,15 @@ class DocumentTools:
                 f"(Đã soi Vision trên các trang {selected_nums}; truyền `pages='...'` cụ thể nếu cần soi thêm trang khác.)"
             )
 
-        return ToolResult(
+        final_res = ToolResult(
             tool_name="read_pdf",
             ok=True,
             output=truncate_output("\n".join(sections), self.max_output_chars),
             metadata={"total_pages": total_pages, "mode": "hybrid" if has_digital_text else "vision"},
         )
+        if cacheable:
+            self._pdf_cache[cache_key] = final_res
+        return final_res
 
     async def analyze_large_text(
         self,

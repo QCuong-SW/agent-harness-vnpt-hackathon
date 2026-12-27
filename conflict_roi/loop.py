@@ -260,7 +260,12 @@ class HarnessOrchestrator:
                 break
 
             urgent_flush = remaining <= 60.0
-            near_deadline = elapsed >= self.config.soft_deadline_sec
+            effective_soft_deadline = (
+                min(self.config.soft_deadline_sec, self.config.task_timeout_sec - 190.0)
+                if recon.mode != TaskMode.CLI_WEB and self.config.task_timeout_sec >= 300.0
+                else self.config.soft_deadline_sec
+            )
+            near_deadline = elapsed >= effective_soft_deadline
             if urgent_flush and not urgent_flush_warned:
                 urgent_flush_warned = True
                 deadline_warned = True

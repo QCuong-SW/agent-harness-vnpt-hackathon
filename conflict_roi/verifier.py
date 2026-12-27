@@ -68,24 +68,41 @@ if out_dir.is_dir():
                         info["error"] = "JSON là object rỗng `{}` (chưa ghi dữ liệu kết quả)"
                     else:
                         _num_key_re = _re.compile(r"(tong_tien|so_tien|thanh_tien|don_gia|tong_cong|luong|tien_phat|thue_vat|amount|total|price|salary)", _re.I)
+                        _agg_key_re = _re.compile(r"^(tong_tien|tong_cong|tong_doanh_thu|tong_thanh_toan|total_amount|grand_total)$", _re.I)
                         _vnd_str_re = _re.compile(r"^\s*-?\d[\d.,\s]*\s*(?:đ|₫|vnd|vnđ)\s*$", _re.I)
+                        _grouped_num_re = _re.compile(r"^\s*-?\d{1,3}(?:[.,]\d{3})+\s*$")
+                        _placeholder_vals = {"todo", "tbd", "fixme", "placeholder"}
                         _bad_fields = []
+                        _placeholder_fields = []
                         def _walk(obj, prefix=""):
                             if isinstance(obj, dict):
                                 for k, v in obj.items():
                                     path_k = f"{prefix}.{k}" if prefix else str(k)
-                                    if isinstance(v, str) and _num_key_re.search(str(k)) and _vnd_str_re.match(v):
-                                        _bad_fields.append(f"{path_k}={v!r}")
-                                    elif isinstance(v, (dict, list)) and len(_bad_fields) < 3:
+                                    if isinstance(v, str):
+                                        sv = v.strip()
+                                        if sv.lower() in _placeholder_vals and len(_placeholder_fields) < 3:
+                                            _placeholder_fields.append(f"{path_k}={v!r}")
+                                        elif _agg_key_re.match(str(k)) and not sv and len(_placeholder_fields) < 3:
+                                            _placeholder_fields.append(f"{path_k}=''")
+                                        elif _num_key_re.search(str(k)) and (_vnd_str_re.match(v) or _grouped_num_re.match(v)):
+                                            _bad_fields.append(f"{path_k}={v!r}")
+                                    elif v is None and _agg_key_re.match(str(k)) and len(_placeholder_fields) < 3:
+                                        _placeholder_fields.append(f"{path_k}=null")
+                                    elif isinstance(v, (dict, list)) and (len(_bad_fields) < 3 or len(_placeholder_fields) < 3):
                                         _walk(v, path_k)
                             elif isinstance(obj, list):
                                 for idx_i, elem in enumerate(obj[:50]):
-                                    if isinstance(elem, (dict, list)) and len(_bad_fields) < 3:
+                                    if isinstance(elem, str) and elem.strip().lower() in _placeholder_vals and len(_placeholder_fields) < 3:
+                                        _placeholder_fields.append(f"{prefix}[{idx_i}]={elem!r}")
+                                    elif isinstance(elem, (dict, list)) and (len(_bad_fields) < 3 or len(_placeholder_fields) < 3):
                                         _walk(elem, f"{prefix}[{idx_i}]")
                         _walk(parsed)
-                        if _bad_fields:
+                        if _placeholder_fields:
                             info["valid"] = False
-                            info["error"] = "Trường tiền tệ dạng chuỗi chứa đơn vị VND (nên ghi số int/float chuẩn): " + ", ".join(_bad_fields[:3])
+                            info["error"] = "JSON chứa giá trị giữ chỗ/chưa tính (TODO/null): " + ", ".join(_placeholder_fields[:3])
+                        elif _bad_fields:
+                            info["valid"] = False
+                            info["error"] = "Trường tiền tệ dạng chuỗi chứa đơn vị VND / dấu phân tách (nên ghi số int/float chuẩn): " + ", ".join(_bad_fields[:3])
             elif ext == ".csv":
                 with p.open("r", encoding="utf-8-sig", newline="") as f:
                     rows = list(csv.reader(f))
@@ -117,7 +134,15 @@ if out_dir.is_dir():
                         info["error"] = "Workbook không có sheet"
                     wb.close()
                 except ImportError:
-                    pass
+                    import zipfile
+                    if not zipfile.is_zipfile(p):
+                        info["valid"] = False
+                        info["error"] = "Tệp .xlsx không phải định dạng ZIP hợp lệ"
+                    else:
+                        with zipfile.ZipFile(p, "r") as zf:
+                            if "xl/workbook.xml" not in zf.namelist():
+                                info["valid"] = False
+                                info["error"] = "Tệp .xlsx thiếu xl/workbook.xml"
         except Exception as e:
             info["valid"] = False
             info["error"] = f"{type(e).__name__}: {e}"

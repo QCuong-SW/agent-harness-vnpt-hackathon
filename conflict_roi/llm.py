@@ -207,7 +207,9 @@ def build_vnpt_request_kwargs(
                 )
             kwargs["reasoning_effort"] = effort
             eff_max_tokens = max(eff_max_tokens or 8192, 8192)
-            kwargs["temperature"] = 1.0 if temperature is None else temperature
+            # Lower sampling variance for Pass^3 reproducibility while keeping CoT fluent
+            default_temp = 0.4 if effort == "low" else 0.6
+            kwargs["temperature"] = default_temp if temperature is None else temperature
         else:
             eff_max_tokens = eff_max_tokens or 8192
             kwargs["temperature"] = 0.0 if temperature is None else temperature
@@ -215,7 +217,7 @@ def build_vnpt_request_kwargs(
         if thinking:
             kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": True}}
             eff_max_tokens = max(eff_max_tokens or 8192, 8192)
-            kwargs["temperature"] = 0.7 if temperature is None else temperature
+            kwargs["temperature"] = 0.5 if temperature is None else temperature
         else:
             eff_max_tokens = eff_max_tokens or 8192
             kwargs["temperature"] = 0.0 if temperature is None else temperature

@@ -331,12 +331,23 @@ def draw_coordinate_grid(
         return f"data:image/png;base64,{b64}", (orig_w, orig_h)
 
 
+def is_cacheable_source_path(path: str) -> bool:
+    """Return True for immutable container source files (never cache /tmp or /app/output)."""
+    norm = (path or "").strip().replace("\\", "/")
+    if not norm:
+        return False
+    return not norm.startswith(("/tmp/", "/var/tmp/", "/app/output/"))
+
+
 class VisionTools:
     """Isolated Vision inspection tool powered by VNPT AI multimodal models."""
 
     def __init__(self, environment: BaseEnvironment, router: VNPTLLMRouter) -> None:
         self.environment = environment
         self.router = router
+        self._render_cache: dict[tuple[str, int], tuple[bytes, int, int]] = {}
+        self._vision_cache: dict[tuple[str, str, bool, str], ToolResult] = {}
+        self._full_pdf_ocr_cache: dict[str, ToolResult] = {}
 
     async def _read_container_bytes(self, container_path: str) -> bytes:
         """Download image bytes via Harbor environment.download_file (with exec base64 fallback)."""
@@ -372,9 +383,17 @@ class VisionTools:
 
         Returns `(png_bytes, rendered_pages, total_pages)` where non-PDF images return `(bytes, 1, 1)`.
         """
+        cacheable = is_cacheable_source_path(clean_path)
+        render_key = (clean_path, max_pdf_pages)
+        if cacheable and render_key in self._render_cache:
+            return self._render_cache[render_key]
+
         if not clean_path.lower().endswith(".pdf"):
             raw = await self._read_container_bytes(clean_path)
-            return raw, 1, 1
+            loaded = (raw, 1, 1)
+            if cacheable:
+                self._render_cache[render_key] = loaded
+            return loaded
 
         encoded = base64.b64encode(_PDF_CONTACT_RENDER_SCRIPT.encode("utf-8")).decode("ascii")
         cmd = (
@@ -400,7 +419,10 @@ class VisionTools:
                     total_pages=total_pages,
                     max_side=2200,
                 )
-                return sheet_bytes, len(pages_raw), total_pages
+                loaded = (sheet_bytes, len(pages_raw), total_pages)
+                if cacheable:
+                    self._render_cache[render_key] = loaded
+                return loaded
 
         # Legacy single-page fallback if inline script failed unexpectedly
         digest = hashlib.sha1(clean_path.encode("utf-8")).hexdigest()[:10]
@@ -430,6 +452,22 @@ class VisionTools:
             return ToolResult(tool_name="inspect_image", ok=False, output="Lỗi: thiếu câu hỏi `question`.")
 
         clean_path = path.strip()
+        cacheable = is_cacheable_source_path(clean_path)
+        crop_key = json.dumps(crop) if crop is not None else ""
+        q_norm = " ".join(question.strip().lower().split())
+        cache_key = (clean_path, crop_key, bool(high_precision), q_norm)
+        if cacheable:
+            cached = self._vision_cache.get(cache_key)
+            if cached is None and not high_precision:
+                cached = self._vision_cache.get((clean_path, crop_key, True, q_norm))
+            if cached is not None:
+                return ToolResult(
+                    tool_name="inspect_image",
+                    ok=True,
+                    output=f"[Cache phiên — đã trích xuất ảnh/PDF này trước đó, không cần gọi lại]\n{cached.output}",
+                    metadata={**cached.metadata, "cached": True},
+                )
+
         try:
             raw_bytes, rendered_pages, total_pages = await self._load_image_or_pdf_bytes(clean_path)
             if rendered_pages > 1 and crop is None:
@@ -497,12 +535,17 @@ class VisionTools:
             else ""
         )
         header = f"[inspect_image: {path} ({w}x{h}{pages_note}) via {result.model}]"
-        return ToolResult(
+        tool_res = ToolResult(
             tool_name="inspect_image",
             ok=True,
             output=f"{header}\n{answer}{extra_pages_hint}",
             metadata={"model": result.model, "width": w, "height": h, "pages": rendered_pages},
         )
+        if cacheable:
+            self._vision_cache[cache_key] = tool_res
+            if clean_path.lower().endswith(".pdf") and crop is None and rendered_pages >= total_pages:
+                self._full_pdf_ocr_cache[clean_path] = tool_res
+        return tool_res
 
     async def inspect_image_group(
         self,

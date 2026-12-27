@@ -71,7 +71,7 @@ class HarnessConfig:
     flash_compress_token_threshold: int = 44000
     max_steps: int = 55
     max_gui_steps: int = 65
-    max_gui_images: int = 4
+    max_gui_images: int = 2
     max_stdout_chars: int = 5000
     shell_timeout_sec: int = 60
     python_timeout_sec: int = 90
@@ -94,7 +94,7 @@ class HarnessConfig:
             flash_compress_token_threshold=_env_int("CONFLICT_ROI_FLASH_COMPRESS_TOKENS", 44000, minimum=8000),
             max_steps=_env_int("CONFLICT_ROI_MAX_STEPS", 55, minimum=1),
             max_gui_steps=_env_int("CONFLICT_ROI_MAX_GUI_STEPS", 65, minimum=1),
-            max_gui_images=_env_int("CONFLICT_ROI_MAX_GUI_IMAGES", 4, minimum=1),
+            max_gui_images=_env_int("CONFLICT_ROI_MAX_GUI_IMAGES", 2, minimum=1),
             max_stdout_chars=_env_int("CONFLICT_ROI_MAX_STDOUT_CHARS", 5000, minimum=500),
             shell_timeout_sec=_env_int("CONFLICT_ROI_SHELL_TIMEOUT_SEC", 60, minimum=5),
             python_timeout_sec=_env_int("CONFLICT_ROI_PYTHON_TIMEOUT_SEC", 90, minimum=5),

@@ -44,6 +44,7 @@ class ReconReport:
     workdir: str = "/app"
     files: list[FileSummary] = field(default_factory=list)
     internal_hosts: list[str] = field(default_factory=list)
+    web_overviews: dict[str, str] = field(default_factory=dict)
     installed_tools: dict[str, bool] = field(default_factory=dict)
     baseline_hashes: dict[str, str] = field(default_factory=dict)
     raw_error: str | None = None
@@ -59,6 +60,10 @@ class ReconReport:
         ]
         if self.internal_hosts:
             lines.append(f"- Dịch vụ nội bộ trong `/etc/hosts`: {', '.join(self.internal_hosts)}")
+        if self.web_overviews:
+            lines.append("- Khảo sát nhanh trang chủ Web nội bộ (GET chỉ đọc, 0 token):")
+            for url, summary in list(self.web_overviews.items())[:5]:
+                lines.append(f"  * `{url}` — {summary}")
         available = sorted(k for k, ok in self.installed_tools.items() if ok)
         if available:
             lines.append(f"- Công cụ/thư viện sẵn có: {', '.join(available)}")

@@ -35,10 +35,12 @@ def preview_file(p: Path) -> tuple[str, str]:
             return ext.lstrip(".") or "text", f"{len(lines)} dòng; đầu: {head}"
         if ext == ".csv":
             raw = p.read_bytes()
-            text = raw.decode("utf-8", errors="replace")
-            lines = text.splitlines()
-            header = lines[0][:160] if lines else ""
-            return "csv", f"{len(lines)} dòng; header: {header}"
+            text = raw.decode("utf-8-sig", errors="replace")
+            lines = [ln for ln in text.splitlines() if ln.strip()]
+            header = lines[0][:140] if lines else ""
+            sample = lines[1][:120] if len(lines) > 1 else ""
+            extra = f"; mẫu1: {sample}" if sample else ""
+            return "csv", f"{len(lines)} dòng; header: {header}{extra}"
         if ext in (".xlsx", ".xls"):
             try:
                 import openpyxl
@@ -67,13 +69,38 @@ def preview_file(p: Path) -> tuple[str, str]:
                 except Exception:
                     return "xlsx", f"workbook ({type(e).__name__})"
         if ext == ".pdf":
+            n_pages = 0
+            first = ""
+            has_img = False
             try:
-                import pypdf
-                reader = pypdf.PdfReader(str(p))
-                first = (reader.pages[0].extract_text() or "").strip().replace("\n", " ")[:180] if reader.pages else ""
-                return "pdf", f"{len(reader.pages)} trang; trích: {first}"
+                import pdfplumber
+                with pdfplumber.open(str(p)) as pdf:
+                    n_pages = len(pdf.pages)
+                    if n_pages:
+                        first = (pdf.pages[0].extract_text() or "").strip().replace("\n", " ")
+                        has_img = bool(getattr(pdf.pages[0], "images", None))
             except Exception:
-                return "pdf", "PDF (dùng read_pdf)"
+                try:
+                    import pypdf
+                    reader = pypdf.PdfReader(str(p))
+                    n_pages = len(reader.pages)
+                    if n_pages:
+                        first = (reader.pages[0].extract_text() or "").strip().replace("\n", " ")
+                except Exception:
+                    if shutil.which("pdfinfo"):
+                        pi = subprocess.run(["pdfinfo", str(p)], capture_output=True, text=True, timeout=5)
+                        m = re.search(r"^Pages:\s+(\d+)", pi.stdout or "", flags=re.M)
+                        if m:
+                            n_pages = int(m.group(1))
+                    if shutil.which("pdftotext"):
+                        pt = subprocess.run(["pdftotext", "-f", "1", "-l", "1", str(p), "-"], capture_output=True, text=True, timeout=5)
+                        first = (pt.stdout or "").strip().replace("\n", " ")
+            if n_pages:
+                is_scan = len(first) < 55 or (has_img and len(first) < 220)
+                tag = "[SCAN/ẢNH -> inspect_images_batch]" if is_scan else "[TEXT -> read_pdf]"
+                snip = f"; trích: {first[:140]}" if first else ""
+                return "pdf", f"{n_pages} trang {tag}{snip}"
+            return "pdf", "PDF (dùng read_pdf hoặc inspect_images_batch)"
         if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"):
             try:
                 from PIL import Image
@@ -250,6 +277,57 @@ if hosts_file.is_file():
             if h not in std_hosts and h != own_host and h not in internal_hosts:
                 internal_hosts.append(h)
 
+web_overviews = {}
+if mode == "cli_web" and internal_hosts:
+    import urllib.request, html as _html
+    cookie_hdr = ""
+    if has_session:
+        try:
+            cookie_hdr = (root / ".session").read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            cookie_hdr = ""
+    for host in internal_hosts[:5]:
+        if host.startswith("gui."):
+            continue
+        url = f"http://{host}:8080/"
+        try:
+            headers = {"User-Agent": "conflict-roi-recon/1.0"}
+            if cookie_hdr:
+                headers["Cookie"] = cookie_hdr
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                body = resp.read(32768).decode("utf-8", errors="replace")
+            title_m = re.search(r"(?is)<title[^>]*>(.*?)</title>", body)
+            title = _html.unescape(re.sub(r"\s+", " ", title_m.group(1))).strip()[:80] if title_m else ""
+            links = []
+            seen_href = set()
+            for href, lbl in re.findall(r'(?is)<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', body):
+                href = href.strip()
+                if not href or href.startswith(("#", "javascript:")) or href in seen_href:
+                    continue
+                seen_href.add(href)
+                txt = _html.unescape(re.sub(r"<[^>]+>", " ", lbl))
+                txt = re.sub(r"\s+", " ", txt).strip()[:32]
+                links.append(f"{href}({txt})" if txt else href)
+                if len(links) >= 10:
+                    break
+            forms = []
+            for f_tag in re.findall(r"(?is)<form\b([^>]*)>", body)[:4]:
+                am = re.search(r'(?i)action=["\']([^"\']*)["\']', f_tag)
+                mm = re.search(r'(?i)method=["\']([^"\']*)["\']', f_tag)
+                forms.append(f"{(mm.group(1) if mm else 'GET').upper()}:{am.group(1) if am else '/'}")
+            parts_w = []
+            if title:
+                parts_w.append(f"title='{title}'")
+            if links:
+                parts_w.append("links=[" + ", ".join(links) + "]")
+            if forms:
+                parts_w.append("forms=[" + ", ".join(forms) + "]")
+            if parts_w:
+                web_overviews[url] = "; ".join(parts_w)[:420]
+        except Exception:
+            pass
+
 print(json.dumps({
     "mode": mode,
     "has_session_cookie": has_session,
@@ -258,6 +336,7 @@ print(json.dumps({
     "workdir": os.getcwd(),
     "files": files[:150],
     "internal_hosts": internal_hosts[:20],
+    "web_overviews": web_overviews,
     "installed_tools": installed,
     "baseline_hashes": baseline_hashes,
 }, ensure_ascii=False))
@@ -310,6 +389,7 @@ async def run_zero_token_recon(environment: BaseEnvironment) -> ReconReport:
         workdir=str(data.get("workdir") or "/app"),
         files=files,
         internal_hosts=[str(h) for h in (data.get("internal_hosts") or []) if str(h).strip()],
+        web_overviews={str(k): str(v) for k, v in (data.get("web_overviews") or {}).items()},
         installed_tools=dict(data.get("installed_tools") or {}),
         baseline_hashes=dict(data.get("baseline_hashes") or {}),
     )

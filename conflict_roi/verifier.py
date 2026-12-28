@@ -235,22 +235,35 @@ class GateAndOutputVerifier:
     def __init__(self, environment: BaseEnvironment) -> None:
         self.environment = environment
 
-    async def verify(self, *, instruction: str, recon: ReconReport) -> VerificationReport:
+    async def verify(
+        self,
+        *,
+        instruction: str,
+        recon: ReconReport,
+        timeout_sec: int = 25,
+    ) -> VerificationReport:
         encoded = base64.b64encode(_VERIFY_SCRIPT.encode("utf-8")).decode("ascii")
         cmd = f"python3 -c \"import base64; exec(base64.b64decode('{encoded}').decode())\""
-        try:
-            res = await self.environment.exec(cmd, timeout_sec=30)
-            if res.return_code != 0 or not (res.stdout or "").strip():
-                return VerificationReport(
-                    passed=True,
-                    read_only_intact=True,
-                    issues=[],
+        eff_timeout = max(5, min(int(timeout_sec), 30))
+        payload: dict[str, Any] | None = None
+        last_err = ""
+        for attempt in range(2):
+            try:
+                res = await self.environment.exec(
+                    cmd,
+                    timeout_sec=eff_timeout if attempt == 0 else min(12, eff_timeout),
                 )
-            lines = [line for line in (res.stdout or "").splitlines() if line.strip()]
-            payload = json.loads(lines[-1])
-        except Exception as exc:
-            logger.warning("Verifier snapshot failed: %s", exc)
-            return VerificationReport(passed=True, read_only_intact=True)
+                if res.return_code == 0 and (res.stdout or "").strip():
+                    lines = [line for line in (res.stdout or "").splitlines() if line.strip()]
+                    payload = dict(json.loads(lines[-1]))
+                    break
+                last_err = (res.stderr or res.stdout or f"exit={res.return_code}").strip()[:200]
+            except Exception as exc:
+                last_err = f"{type(exc).__name__}: {exc}"
+
+        if payload is None:
+            logger.warning("Verifier snapshot unavailable after 2 attempts (%s); skipping hard block", last_err)
+            return VerificationReport(passed=True, read_only_intact=True, issues=[])
 
         return evaluate_verification_snapshot(
             instruction=instruction,

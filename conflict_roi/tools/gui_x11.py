@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from typing import Any
 
 from harbor.environments.base import BaseEnvironment
@@ -269,6 +270,17 @@ class X11GuiTools:
         self._last_click: tuple[int, int] | None = None
         self._last_screenshot_bytes: bytes | None = None
         self._unchanged_streak: int = 0
+        self._task_deadline_monotonic: float | None = None
+
+    def set_task_deadline(self, deadline_monotonic: float | None) -> None:
+        self._task_deadline_monotonic = deadline_monotonic
+
+    def _clamp_timeout(self, requested: int) -> int:
+        eff = max(5, int(requested))
+        if self._task_deadline_monotonic is not None:
+            rem = max(0.0, self._task_deadline_monotonic - time.monotonic())
+            eff = min(eff, max(5, int(rem - 13.0)))
+        return eff
 
     async def _run_batch(
         self,
@@ -286,7 +298,7 @@ class X11GuiTools:
             f"{'true' if take_screenshot else 'false'!r}, '{wait_after_sec:.2f}']; "
             f"exec(base64.b64decode('{encoded}').decode())\""
         )
-        res = await self.environment.exec(cmd, timeout_sec=60)
+        res = await self.environment.exec(cmd, timeout_sec=self._clamp_timeout(60))
         if res.return_code != 0 or not (res.stdout or "").strip():
             return {
                 "ok": False,
@@ -395,5 +407,9 @@ class X11GuiTools:
             ok=bool(data.get("ok")),
             output=summary,
             image_data_url=image_url,
-            metadata={"backend": "x11_gui", "actions_count": len(capped)},
+            metadata={
+                "backend": "x11_gui",
+                "actions_count": len(capped),
+                "visual_stall_streak": self._unchanged_streak,
+            },
         )

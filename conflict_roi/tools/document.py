@@ -12,6 +12,7 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from typing import Any
 
 from harbor.environments.base import BaseEnvironment
@@ -295,12 +296,33 @@ class DocumentTools:
         environment: BaseEnvironment,
         vision_tools: VisionTools,
         *,
-        max_output_chars: int = 12000,
+        max_output_chars: int = 18000,
     ) -> None:
         self.environment = environment
         self.vision_tools = vision_tools
         self.max_output_chars = max_output_chars
         self._pdf_cache: dict[tuple[str, str, bool, str], ToolResult] = {}
+        self._task_deadline_monotonic: float | None = None
+
+    def set_task_deadline(self, deadline_monotonic: float | None) -> None:
+        self._task_deadline_monotonic = deadline_monotonic
+
+    def _clamp_timeout(self, requested: int) -> int:
+        eff = max(5, int(requested))
+        if self._task_deadline_monotonic is not None:
+            rem = max(0.0, self._task_deadline_monotonic - time.monotonic())
+            eff = min(eff, max(5, int(rem - 13.0)))
+        return eff
+
+    def _truncate_pdf_output(self, text: str, *, path: str, total_pages: int) -> str:
+        if len(text) <= self.max_output_chars:
+            return text
+        truncated = truncate_output(text, self.max_output_chars)
+        return (
+            f"{truncated}\n"
+            f"[CẢNH BÁO CẮT GIỮA PDF: `{path}` dài {len(text)} ký tự ({total_pages} trang) vượt ngưỡng "
+            f"{self.max_output_chars} ký tự — hãy gọi `read_pdf(path={path!r}, pages='a-b')` cho các trang giữa nếu cần đủ điều khoản!]"
+        )
 
     async def _run_inline_script(self, script: str, args: list[str], timeout_sec: int = 60) -> dict[str, Any]:
         encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
@@ -309,7 +331,7 @@ class DocumentTools:
             f"python3 -c \"import base64, sys; "
             f"exec(base64.b64decode('{encoded}').decode())\" {quoted_args}"
         )
-        res = await self.environment.exec(cmd, timeout_sec=timeout_sec)
+        res = await self.environment.exec(cmd, timeout_sec=self._clamp_timeout(timeout_sec))
         if res.return_code != 0 or not (res.stdout or "").strip():
             return {"ok": False, "error": (res.stderr or res.stdout or f"exit={res.return_code}").strip()[:300]}
         lines = [line for line in (res.stdout or "").splitlines() if line.strip()]
@@ -376,7 +398,7 @@ class DocumentTools:
             text_res = ToolResult(
                 tool_name="read_pdf",
                 ok=True,
-                output=truncate_output("\n".join(formatted), self.max_output_chars),
+                output=self._truncate_pdf_output("\n".join(formatted), path=path, total_pages=total_pages),
                 metadata={"total_pages": total_pages, "mode": "text"},
             )
             if cacheable:
@@ -506,7 +528,7 @@ class DocumentTools:
         final_res = ToolResult(
             tool_name="read_pdf",
             ok=True,
-            output=truncate_output("\n".join(sections), self.max_output_chars),
+            output=self._truncate_pdf_output("\n".join(sections), path=path, total_pages=total_pages),
             metadata={"total_pages": total_pages, "mode": "hybrid" if has_digital_text else "vision"},
         )
         if cacheable:

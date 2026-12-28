@@ -75,6 +75,7 @@ class HarnessConfig:
     max_stdout_chars: int = 5000
     shell_timeout_sec: int = 60
     python_timeout_sec: int = 90
+    enable_tri_model_cli: bool = False
     log_level: str = "INFO"
     models: dict[str, str] = field(default_factory=dict)
 
@@ -98,6 +99,8 @@ class HarnessConfig:
             max_stdout_chars=_env_int("CONFLICT_ROI_MAX_STDOUT_CHARS", 5000, minimum=500),
             shell_timeout_sec=_env_int("CONFLICT_ROI_SHELL_TIMEOUT_SEC", 60, minimum=5),
             python_timeout_sec=_env_int("CONFLICT_ROI_PYTHON_TIMEOUT_SEC", 90, minimum=5),
+            enable_tri_model_cli=os.environ.get("CONFLICT_ROI_TRI_MODEL_CLI", "0").strip().lower()
+            in ("1", "true", "yes", "on"),
             log_level=os.environ.get("CONFLICT_ROI_LOG_LEVEL", "INFO").strip().upper() or "INFO",
             models=parse_vnpt_models(
                 os.environ.get("VNPTAI_MODELS"),

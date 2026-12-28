@@ -141,54 +141,6 @@ class ContextManager:
                         part["text"] = f"{txt[:half]}\n... [đã nén] ...\n{txt[-half:]}"
         return messages
 
-    def _age_stale_shell_outputs(
-        self,
-        messages: list[dict[str, Any]],
-        *,
-        keep_recent_turns: int = 4,
-        trigger_chars: int = 1400,
-        keep_edge_chars: int = 550,
-    ) -> list[dict[str, Any]]:
-        """Selectively trim bulky stale `run_shell`/`run_python` stdout older than `keep_recent_turns`.
-
-        NEVER modifies `read_pdf`, `inspect_image`, `inspect_images_batch`, `analyze_large_text`,
-        GUI turns, Turn 0, or the newest `keep_recent_turns` turns -> zero mid-task amnesia while
-        slashing 25-40% of redundant V Pro (x4) prompt tokens on multi-step CLI/Web tasks!
-        """
-        if len(messages) <= 2:
-            return messages
-        groups = _group_turns(messages[2:])
-        start_g = min(self.protect_initial_turns, len(groups))
-        end_g = max(start_g, len(groups) - keep_recent_turns)
-        if end_g <= start_g:
-            return messages
-
-        for grp in groups[start_g:end_g]:
-            if not grp or grp[0].get("role") != "assistant":
-                continue
-            id_to_fn: dict[str, str] = {}
-            for tc in grp[0].get("tool_calls") or []:
-                if isinstance(tc, dict):
-                    cid = str(tc.get("id") or "")
-                    fn = str((tc.get("function") or {}).get("name") or "")
-                    if cid:
-                        id_to_fn[cid] = fn
-            for msg in grp[1:]:
-                if msg.get("role") != "tool":
-                    continue
-                fn_name = id_to_fn.get(str(msg.get("tool_call_id") or ""), "")
-                if fn_name not in ("run_shell", "run_python"):
-                    continue
-                content = msg.get("content")
-                if isinstance(content, str) and len(content) > trigger_chars:
-                    msg["content"] = (
-                        f"{content[:keep_edge_chars]}\n"
-                        f"... [đã rút gọn stdout `{fn_name}` bước cũ ({len(content)} ký tự); "
-                        "tệp dữ liệu đã lưu ở `/tmp/` vẫn nguyên vẹn] ...\n"
-                        f"{content[-keep_edge_chars:]}"
-                    )
-        return messages
-
     def prepare(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Apply Sliding Image Window and overflow protection without premature stdout amnesia."""
         cleaned = self.prune_images(messages)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import time
@@ -134,20 +135,20 @@ class HarnessOrchestrator:
         force_xhigh: bool = False,
         near_deadline: bool,
         urgent_flush: bool = False,
+        last_turn_was_code_only: bool = False,
     ) -> tuple[ModelTier, bool, str | None]:
         """Choose (tier, thinking, reasoning_effort) for the current turn.
 
-        Data-driven routing (verified on live Harbor b0001..b0003 runs):
-        - V Pro (low) handles routine CLI/Web & GUI steps fast & accurately and
-          also handles soft-deadline finalization (`470s..550s`).
-        - Escalates to V Pro (medium) when synthesizing initial PDF/image policies
-          (budget=3), recovering from repeated errors (>=2), or breaking loops.
-        - Conditional 1-shot V Pro (xhigh) ONLY on stubborn Verifier round-2+
-          rejections or repeated deadlocks when ample time remains.
-        - Drops to fast V Swift ONLY in the final `<50s` emergency window.
+        Tri-Model Orchestration (6:5:4 TPM & 1:2:4 weighted-token aligned):
+        - V Pro handles 100% of GUI tasks (pixel precision), Step 1-2 planning,
+          every 3rd checkpoint step on CLI/Web, all PDF/OCR policy synthesis,
+          all error recovery/loop breaks, Verifier fixes, and deadline finalization.
+        - V Swift (enable_thinking=True, x2 cost, dedicated 66.7K/100K TPM & 50M/day bucket)
+          handles intermediate routine `cli_web` code-execution turns between V Pro checkpoints
+          when `config.enable_tri_model_cli` is enabled and zero errors/loops exist.
+        - V Flash (128K, x1 cost) handles large-text extraction & middle-history compaction.
         """
         if urgent_flush:
-            # Fast non-thinking V Pro preserves pixel/JSON accuracy in final <50s (auto-falls back to V Swift on 429)
             return ModelTier.PRO, False, None
         if near_deadline:
             return ModelTier.PRO, False, "low"
@@ -155,6 +156,15 @@ class HarnessOrchestrator:
             return ModelTier.PRO, False, "xhigh"
         if force_pro_audit or evidence_just_loaded or consecutive_errors >= 2 or loop_detected:
             return ModelTier.PRO, False, "medium"
+        if (
+            self.config.enable_tri_model_cli
+            and mode == TaskMode.CLI_WEB
+            and step >= 3
+            and step % 3 != 0
+            and consecutive_errors == 0
+            and last_turn_was_code_only
+        ):
+            return ModelTier.SWIFT, True, None
         return ModelTier.PRO, False, "low"
 
     async def _execute_tool_calls(
@@ -247,8 +257,10 @@ class HarnessOrchestrator:
         evidence_just_loaded = False
         pro_evidence_budget = 3
         last_call_sig = ""
+        recent_call_sigs: list[str] = []
         repeat_call_count = 0
         loop_detected = False
+        last_turn_was_code_only = False
         effective_max_steps = (
             max(self.config.max_steps, self.config.max_gui_steps)
             if (recon.mode != TaskMode.CLI_WEB and self.config.max_steps >= 25)
@@ -342,6 +354,7 @@ class HarnessOrchestrator:
                 force_xhigh=force_xhigh,
                 near_deadline=near_deadline,
                 urgent_flush=urgent_flush,
+                last_turn_was_code_only=last_turn_was_code_only,
             )
             loop_detected = False
             evidence_just_loaded = False
@@ -362,14 +375,18 @@ class HarnessOrchestrator:
                 logger.warning("Context overflow at step %d; compressing history", step)
                 if self.context_manager is not None:
                     messages = self.context_manager.compress_emergency(messages)
+                    est_after = self.context_manager.estimate_total_tokens(messages)
                 else:
                     messages = _trim_messages_simple(messages)
+                    est_after = 60000
+                retry_tier = ModelTier.PRO if est_after < 52000 else ModelTier.FLASH
                 result = await self.router.complete(
-                    tier=ModelTier.FLASH,
+                    tier=retry_tier,
                     messages=messages,
                     tools=self.registry.schemas,
                     tool_choice="auto",
-                    thinking=False,
+                    thinking=(retry_tier == ModelTier.FLASH),
+                    reasoning_effort="low" if retry_tier == ModelTier.PRO else None,
                     tag=f"step_{step}_compressed",
                 )
 
@@ -397,13 +414,22 @@ class HarnessOrchestrator:
                     )
                     continue
 
-                # Phase 2: Deterministic Gate & Output Contract Verifier (0 LLM tokens, up to 3 rounds)
-                if self.verifier is not None and verifier_rounds < 3 and not urgent_flush:
+                # Phase 2: Deterministic Gate & Output Contract Verifier (0 LLM tokens, up to 3 rounds, active down to >24s)
+                rem_now = self.config.task_timeout_sec - (time.monotonic() - start_time)
+                if self.verifier is not None and verifier_rounds < 3 and rem_now > 24.0:
                     verifier_rounds += 1
-                    report = await self.verifier.verify(instruction=instruction, recon=recon)
+                    verify_timeout = min(20, max(5, int(rem_now - 16.0)))
+                    if "timeout_sec" in inspect.signature(self.verifier.verify).parameters:
+                        report = await self.verifier.verify(
+                            instruction=instruction,
+                            recon=recon,
+                            timeout_sec=verify_timeout,
+                        )
+                    else:
+                        report = await self.verifier.verify(instruction=instruction, recon=recon)
                     if not report.passed:
                         force_pro_audit = True
-                        if verifier_rounds >= 2 and xhigh_budget > 0 and remaining > 180.0:
+                        if verifier_rounds >= 2 and xhigh_budget > 0 and rem_now > 180.0:
                             force_xhigh = True
                             xhigh_budget -= 1
                         messages.append(
@@ -421,12 +447,18 @@ class HarnessOrchestrator:
 
             step_had_error = False
             called_evidence_tool = False
+            visual_stall_streak = 0
             executed_calls = await self._execute_tool_calls(result.tool_calls)
+            executed_names: list[str] = []
             for call_id, fn_name, tool_res in executed_calls:
+                executed_names.append(fn_name)
                 if fn_name in _PARALLEL_READONLY_TOOLS:
                     called_evidence_tool = True
                 if not tool_res.ok:
                     step_had_error = True
+                vs = int((tool_res.metadata or {}).get("visual_stall_streak") or 0)
+                if vs > visual_stall_streak:
+                    visual_stall_streak = vs
 
                 if tool_res.image_data_url:
                     tool_content: Any = [
@@ -449,30 +481,45 @@ class HarnessOrchestrator:
                 pro_evidence_budget -= 1
 
             consecutive_errors = consecutive_errors + 1 if step_had_error else 0
+            last_turn_was_code_only = (
+                bool(executed_names)
+                and not step_had_error
+                and all(n in ("run_python", "run_shell") for n in executed_names)
+            )
 
-            # Anti-loop detection: identical tool calls repeated consecutively -> escalate & nudge
+            # Anti-loop detection: consecutive exact repeats, period-2/3 cycles, or GUI visual stalls
             sig = self._calls_signature(result.tool_calls)
-            if sig == last_call_sig:
+            period2_cycle = (
+                len(recent_call_sigs) >= 3
+                and sig == recent_call_sigs[-2]
+                and last_call_sig == recent_call_sigs[-3]
+                and sig != last_call_sig
+            )
+            if sig == last_call_sig or period2_cycle:
                 repeat_call_count += 1
             else:
-                last_call_sig = sig
                 repeat_call_count = 0
+            last_call_sig = sig
+            recent_call_sigs.append(sig)
+            if len(recent_call_sigs) > 6:
+                recent_call_sigs = recent_call_sigs[-6:]
 
-            if repeat_call_count >= 1:
+            if repeat_call_count >= 1 or visual_stall_streak >= 2:
                 loop_detected = True
-                if repeat_call_count >= 2 and xhigh_budget > 0 and remaining > 180.0:
+                if (repeat_call_count >= 2 or visual_stall_streak >= 3) and xhigh_budget > 0 and remaining > 180.0:
                     force_xhigh = True
                     xhigh_budget -= 1
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "CẢNH BÁO VÒNG LẶP: Bạn vừa gọi lại thao tác giống hệt bước trước. "
-                            "Hãy phân tích nguyên nhân, đổi chiến lược khác (hoặc dùng `run_python` kiểm tra trực tiếp) "
-                            "thay vì lặp lại lệnh cũ."
-                        ),
-                    }
-                )
+                if repeat_call_count >= 1:
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "CẢNH BÁO VÒNG LẶP: Bạn vừa lặp lại chuỗi thao tác giống bước trước. "
+                                "Hãy phân tích nguyên nhân, đổi chiến lược khác (hoặc dùng `run_python` kiểm tra trực tiếp) "
+                                "thay vì lặp lại lệnh cũ."
+                            ),
+                        }
+                    )
 
         # Ensure trajectory.json always exists even if loop exited early
         self.recorder.flush()

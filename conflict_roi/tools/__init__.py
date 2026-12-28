@@ -129,7 +129,8 @@ def register_core_shell_tools(registry: ToolRegistry, shell_tools: Any) -> None:
         name="run_shell",
         description=(
             "Chạy một lệnh shell (bash) ngắn trong container để kiểm tra thư mục, "
-            "kiểm tra file đầu ra /app/output/, hoặc cài gói qua pip/apt trong phạm vi cho phép."
+            "kiểm tra file đầu ra /app/output/ hoặc công cụ hệ thống sẵn có "
+            "(container không có mạng ngoài, không dùng pip/apt — ưu tiên dùng `/tmp/_cr_helpers.py`)."
         ),
         parameters={
             "type": "object",
@@ -155,6 +156,8 @@ def register_document_and_vision_tools(
     vision_tools: Any,
 ) -> None:
     """Register Stage 2 multimodal tools (read_pdf + inspect_image)."""
+    registry.bind_deadline_target(document_tools)
+    registry.bind_deadline_target(vision_tools)
     registry.register(
         name="read_pdf",
         description=(
@@ -292,6 +295,7 @@ def register_document_and_vision_tools(
 
 def register_gui_tools(registry: ToolRegistry, gui_tools: Any) -> None:
     """Register Stage 3 GUI tools (gui_observe + gui_act) only on GUI task containers."""
+    registry.bind_deadline_target(gui_tools)
     registry.register(
         name="gui_observe",
         description=(

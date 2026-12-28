@@ -255,9 +255,7 @@ class VNPTLLMRouter:
         )
         # Single unified concurrency limiter per trial prevents nested-semaphore 429 storms
         self._semaphore = asyncio.Semaphore(max(1, config.max_concurrent_llm_calls))
-        # Adaptive V Pro Circuit Breaker & task deadline awareness (Stage 17 Zero-Timeout)
-        self._pro_unhealthy_until: float = 0.0
-        self._pro_consecutive_infra_fails: int = 0
+        # Deadline-aware timeout & sustained-429 guard state
         self._pro_timeout_count: int = 0
         self._pro_full_429_exhaustions: int = 0
         self._task_deadline_monotonic: float | None = None

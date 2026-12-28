@@ -17,6 +17,7 @@ import io
 import json
 import logging
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -348,6 +349,17 @@ class VisionTools:
         self._render_cache: dict[tuple[str, int], tuple[bytes, int, int]] = {}
         self._vision_cache: dict[tuple[str, str, bool, str], ToolResult] = {}
         self._full_pdf_ocr_cache: dict[str, ToolResult] = {}
+        self._task_deadline_monotonic: float | None = None
+
+    def set_task_deadline(self, deadline_monotonic: float | None) -> None:
+        self._task_deadline_monotonic = deadline_monotonic
+
+    def _clamp_timeout(self, requested: int) -> int:
+        eff = max(5, int(requested))
+        if self._task_deadline_monotonic is not None:
+            rem = max(0.0, self._task_deadline_monotonic - time.monotonic())
+            eff = min(eff, max(5, int(rem - 13.0)))
+        return eff
 
     async def _read_container_bytes(self, container_path: str) -> bytes:
         """Download image bytes via Harbor environment.download_file (with exec base64 fallback)."""
@@ -365,7 +377,7 @@ class VisionTools:
         res = await self.environment.exec(
             f"python3 -c \"import base64, pathlib; "
             f"print(base64.b64encode(pathlib.Path('{safe_path}').read_bytes()).decode())\"",
-            timeout_sec=30,
+            timeout_sec=self._clamp_timeout(30),
         )
         if res.return_code != 0 or not (res.stdout or "").strip():
             raise FileNotFoundError(
@@ -401,7 +413,7 @@ class VisionTools:
             f"exec(base64.b64decode('{encoded}').decode())\" "
             f"{json.dumps(clean_path)} {max_pdf_pages}"
         )
-        res = await self.environment.exec(cmd, timeout_sec=45)
+        res = await self.environment.exec(cmd, timeout_sec=self._clamp_timeout(45))
         if res.return_code == 0 and (res.stdout or "").strip():
             lines = [ln for ln in (res.stdout or "").splitlines() if ln.strip()]
             try:
@@ -432,7 +444,7 @@ class VisionTools:
             f"python3 -c \"import subprocess; "
             f"subprocess.run(['pdftoppm','-png','-r','150','-f','1','-l','1','-singlefile','{safe_pdf}','{out_prefix}'], check=True)\""
         )
-        r = await self.environment.exec(render_cmd, timeout_sec=30)
+        r = await self.environment.exec(render_cmd, timeout_sec=self._clamp_timeout(30))
         if r.return_code != 0:
             raise RuntimeError(f"Không render được PDF `{clean_path}`")
         raw_p1 = await self._read_container_bytes(f"{out_prefix}.png")

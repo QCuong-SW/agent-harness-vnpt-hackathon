@@ -12,6 +12,7 @@ import base64
 import csv
 import email
 import email.policy
+import hashlib
 import html as std_html
 import html.parser
 import json
@@ -192,12 +193,40 @@ def extract_html_overview(html: str) -> dict[str, Any]:
 
 
 class SessionHTTP:
-    """Zero-dependency HTTP client pre-authenticated with `/app/.session` Cookie header."""
+    """Zero-dependency HTTP client pre-authenticated with `/app/.session` Cookie header & POST idempotency ledger."""
 
-    def __init__(self, base_url: str = "", session_path: str = "/app/.session", timeout: float = 20.0) -> None:
+    def __init__(
+        self,
+        base_url: str = "",
+        session_path: str = "/app/.session",
+        timeout: float = 20.0,
+        ledger_path: str | Path | None = "/tmp/_cr_post_ledger.jsonl",
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.headers = read_session_cookie(session_path)
         self.timeout = timeout
+        self._ledger_path = Path(ledger_path) if ledger_path is not None else None
+
+    def _post_fingerprint(self, url: str, body: bytes) -> str:
+        return hashlib.sha1(f"POST|{url}|".encode() + body).hexdigest()
+
+    def _is_duplicate_post(self, fp: str) -> bool:
+        if self._ledger_path is None or not self._ledger_path.is_file():
+            return False
+        try:
+            return fp in set(self._ledger_path.read_text(encoding="utf-8", errors="ignore").splitlines())
+        except OSError:
+            return False
+
+    def _record_post(self, fp: str) -> None:
+        if self._ledger_path is None:
+            return
+        try:
+            self._ledger_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._ledger_path.open("a", encoding="utf-8") as fh:
+                fh.write(fp + "\n")
+        except OSError:
+            pass
 
     def _url(self, path_or_url: str) -> str:
         if path_or_url.startswith(("http://", "https://")):
@@ -232,23 +261,47 @@ class SessionHTTP:
         _, text = self.request("GET", path_or_url)
         return parse_html_tables(text)
 
-    def post_form(self, path_or_url: str, form: dict[str, Any]) -> tuple[int, str]:
+    def post_form(
+        self,
+        path_or_url: str,
+        form: dict[str, Any],
+        *,
+        allow_duplicate: bool = False,
+    ) -> tuple[int, str]:
         encoded = urllib.parse.urlencode(form, doseq=True).encode("utf-8")
-        return self.request(
+        fp = self._post_fingerprint(self._url(path_or_url), encoded)
+        if not allow_duplicate and self._is_duplicate_post(fp):
+            return 200, '{"duplicate_skipped": true, "note": "Đã gửi POST giống hệt trước đó — bỏ qua để chống gửi trùng"}'
+        status, body = self.request(
             "POST",
             path_or_url,
             data=encoded,
             extra_headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
+        if 200 <= status < 300:
+            self._record_post(fp)
+        return status, body
 
-    def post_json(self, path_or_url: str, payload: Any) -> tuple[int, str]:
-        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        return self.request(
+    def post_json(
+        self,
+        path_or_url: str,
+        payload: Any,
+        *,
+        allow_duplicate: bool = False,
+    ) -> tuple[int, str]:
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        fp = self._post_fingerprint(self._url(path_or_url), raw)
+        if not allow_duplicate and self._is_duplicate_post(fp):
+            return 200, '{"duplicate_skipped": true, "note": "Đã gửi POST JSON giống hệt trước đó — bỏ qua để chống gửi trùng"}'
+        status, body = self.request(
             "POST",
             path_or_url,
             data=raw,
             extra_headers={"Content-Type": "application/json"},
         )
+        if 200 <= status < 300:
+            self._record_post(fp)
+        return status, body
 
     def overview(self, path_or_url: str = "/") -> dict[str, Any]:
         code, html = self.request("GET", path_or_url)
@@ -555,7 +608,7 @@ def read_eml_full(path: str | Path) -> dict[str, Any]:
 
 
 _CONTAINER_HELPER_SOURCE = r'''"""Auto-installed deterministic helpers for run_python scripts (/tmp/_cr_helpers.py)."""
-import csv, email, email.policy, html as std_html, html.parser, json, re, unicodedata, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET, zipfile
+import csv, email, email.policy, hashlib, html as std_html, html.parser, json, re, unicodedata, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET, zipfile
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -668,10 +721,31 @@ def extract_html_overview(html: str) -> dict:
     return {"links": links[:80], "forms": forms[:25], "tables": [{"headers": t["headers"], "row_count": len(t["rows"])} for t in tbls[:10]], "scripts": scripts[:20], "api_routes": api_routes[:40]}
 
 class SessionHTTP:
-    def __init__(self, base_url: str = "", session_path: str = "/app/.session", timeout: float = 20.0):
+    def __init__(self, base_url: str = "", session_path: str = "/app/.session", timeout: float = 20.0, ledger_path="/tmp/_cr_post_ledger.jsonl"):
         self.base_url = base_url.rstrip("/")
         self.headers = read_session_cookie(session_path)
         self.timeout = timeout
+        self._ledger = Path(ledger_path) if ledger_path else None
+
+    def _fp(self, url: str, body: bytes) -> str:
+        return hashlib.sha1(f"POST|{url}|".encode("utf-8") + body).hexdigest()
+
+    def _seen(self, fp: str) -> bool:
+        if not self._ledger or not self._ledger.is_file():
+            return False
+        try:
+            return fp in set(self._ledger.read_text(encoding="utf-8", errors="ignore").splitlines())
+        except OSError:
+            return False
+
+    def _mark(self, fp: str) -> None:
+        if self._ledger:
+            try:
+                self._ledger.parent.mkdir(parents=True, exist_ok=True)
+                with self._ledger.open("a", encoding="utf-8") as fh:
+                    fh.write(fp + "\n")
+            except OSError:
+                pass
 
     def _url(self, path_or_url: str) -> str:
         return path_or_url if path_or_url.startswith(("http://", "https://")) else f"{self.base_url}/{path_or_url.lstrip('/')}"
@@ -694,11 +768,25 @@ class SessionHTTP:
     def get_tables(self, path_or_url: str) -> list:
         return parse_html_tables(self.get_text(path_or_url))
 
-    def post_form(self, path_or_url: str, form: dict):
-        return self.request("POST", path_or_url, data=urllib.parse.urlencode(form, doseq=True).encode("utf-8"), extra_headers={"Content-Type": "application/x-www-form-urlencoded"})
+    def post_form(self, path_or_url: str, form: dict, *, allow_duplicate: bool = False):
+        enc = urllib.parse.urlencode(form, doseq=True).encode("utf-8")
+        fp = self._fp(self._url(path_or_url), enc)
+        if not allow_duplicate and self._seen(fp):
+            return 200, '{"duplicate_skipped": true, "note": "Đã gửi POST giống hệt trước đó"}'
+        st, bd = self.request("POST", path_or_url, data=enc, extra_headers={"Content-Type": "application/x-www-form-urlencoded"})
+        if 200 <= st < 300:
+            self._mark(fp)
+        return st, bd
 
-    def post_json(self, path_or_url: str, payload):
-        return self.request("POST", path_or_url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), extra_headers={"Content-Type": "application/json"})
+    def post_json(self, path_or_url: str, payload, *, allow_duplicate: bool = False):
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        fp = self._fp(self._url(path_or_url), raw)
+        if not allow_duplicate and self._seen(fp):
+            return 200, '{"duplicate_skipped": true, "note": "Đã gửi POST JSON giống hệt trước đó"}'
+        st, bd = self.request("POST", path_or_url, data=raw, extra_headers={"Content-Type": "application/json"})
+        if 200 <= st < 300:
+            self._mark(fp)
+        return st, bd
 
     def overview(self, path_or_url: str = "/") -> dict:
         code, html = self.request("GET", path_or_url)

@@ -33,8 +33,8 @@ def _make_tool_turn(call_id: str, fn_name: str, out_text: str) -> list[dict[str,
     ]
 
 
-def test_selective_aging_trims_only_stale_shell_and_python_keeps_pdf_and_recent() -> None:
-    cm = ContextManager(max_gui_images=2, proactive_shrink_budget=44000)
+def test_prepare_preserves_verbatim_stdout_below_44k_budget_no_amnesia() -> None:
+    cm = ContextManager(max_gui_images=4, proactive_shrink_budget=44000)
     big_turn0 = "T0_INIT_" + ("X" * 3000)
     big_pdf = "REG_PDF_RULES_" + ("R" * 4000)
     big_ocr = "OCR_INVOICE_" + ("V" * 4000)
@@ -45,12 +45,11 @@ def test_selective_aging_trims_only_stale_shell_and_python_keeps_pdf_and_recent(
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "task"},
-        *_make_tool_turn("c0", "run_python", big_turn0),  # Turn 0 -> protected
-        *_make_tool_turn("c1", "read_pdf", big_pdf),  # Stale PDF -> MUST STAY VERBATIM
-        *_make_tool_turn("c2", "inspect_images_batch", big_ocr),  # Stale OCR -> MUST STAY VERBATIM
-        *_make_tool_turn("c3", "run_python", big_old_py),  # Stale run_python -> TRIMMED
-        *_make_tool_turn("c4", "run_shell", big_old_sh),  # Stale run_shell -> TRIMMED
-        # 4 recent turns (indices -4..-1) -> ALL STAY VERBATIM
+        *_make_tool_turn("c0", "run_python", big_turn0),
+        *_make_tool_turn("c1", "read_pdf", big_pdf),
+        *_make_tool_turn("c2", "inspect_images_batch", big_ocr),
+        *_make_tool_turn("c3", "run_python", big_old_py),
+        *_make_tool_turn("c4", "run_shell", big_old_sh),
         *_make_tool_turn("c5", "run_python", big_recent_py),
         *_make_tool_turn("c6", "run_shell", "short6"),
         *_make_tool_turn("c7", "run_python", "short7"),
@@ -60,20 +59,13 @@ def test_selective_aging_trims_only_stale_shell_and_python_keeps_pdf_and_recent(
     out = cm.prepare(messages)
     by_id = {m["tool_call_id"]: m["content"] for m in out if m.get("role") == "tool"}
 
+    # v3.3.0: below 44K token budget, ALL tool outputs remain 100% verbatim (zero mid-task amnesia!)
     assert by_id["c0"] == big_turn0
     assert by_id["c1"] == big_pdf
     assert by_id["c2"] == big_ocr
+    assert by_id["c3"] == big_old_py
+    assert by_id["c4"] == big_old_sh
     assert by_id["c5"] == big_recent_py
-
-    assert len(by_id["c3"]) < 1400
-    assert "OLD_PY_HEAD_" in by_id["c3"]
-    assert "_OLD_PY_TAIL" in by_id["c3"]
-    assert "rút gọn stdout `run_python`" in by_id["c3"]
-
-    assert len(by_id["c4"]) < 1400
-    assert "OLD_SH_HEAD_" in by_id["c4"]
-    assert "_OLD_SH_TAIL" in by_id["c4"]
-    assert "rút gọn stdout `run_shell`" in by_id["c4"]
 
 
 def test_recon_report_renders_web_overviews() -> None:

@@ -91,12 +91,12 @@ def _make_png() -> bytes:
     return buf.getvalue()
 
 
-def test_gui_default_window_is_two_images_and_prompts_updated(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gui_default_window_is_four_images_and_prompts_updated(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CONFLICT_ROI_MAX_GUI_IMAGES", raising=False)
     cfg = HarnessConfig.from_env()
-    assert cfg.max_gui_images == 2
+    assert cfg.max_gui_images == 4
     cm = ContextManager()
-    assert cm.max_gui_images == 2
+    assert cm.max_gui_images == 4
 
     http_prompt = build_system_prompt(TaskMode.HTTP_GUI)
     assert "bước 1–2" in http_prompt
@@ -188,7 +188,7 @@ def test_pass3_stability_temperatures_and_max_tokens() -> None:
         messages=msgs,
         reasoning_effort="low",
     )
-    assert req_low["temperature"] == 0.4
+    assert req_low["temperature"] == 1.0
     assert req_low["max_tokens"] >= 8192
 
     req_med = build_vnpt_request_kwargs(
@@ -197,7 +197,7 @@ def test_pass3_stability_temperatures_and_max_tokens() -> None:
         messages=msgs,
         reasoning_effort="medium",
     )
-    assert req_med["temperature"] == 0.6
+    assert req_med["temperature"] == 1.0
     assert req_med["max_tokens"] >= 8192
 
     req_swift = build_vnpt_request_kwargs(
@@ -206,7 +206,7 @@ def test_pass3_stability_temperatures_and_max_tokens() -> None:
         messages=msgs,
         thinking=True,
     )
-    assert req_swift["temperature"] == 0.5
+    assert req_swift["temperature"] == 0.7
     assert req_swift["max_tokens"] >= 8192
 
 

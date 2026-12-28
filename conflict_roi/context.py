@@ -69,7 +69,7 @@ class ContextManager:
     def __init__(
         self,
         *,
-        max_gui_images: int = 2,
+        max_gui_images: int = 4,
         proactive_shrink_budget: int = 44000,
         soft_token_budget: int = 48000,
         old_tool_output_cap: int = 2400,
@@ -190,9 +190,8 @@ class ContextManager:
         return messages
 
     def prepare(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Apply Sliding Image Window, zero-amnesia shell stdout aging, and overflow protection."""
+        """Apply Sliding Image Window and overflow protection without premature stdout amnesia."""
         cleaned = self.prune_images(messages)
-        cleaned = self._age_stale_shell_outputs(cleaned)
         est = self.estimate_total_tokens(cleaned)
         if est <= self.proactive_shrink_budget:
             return cleaned

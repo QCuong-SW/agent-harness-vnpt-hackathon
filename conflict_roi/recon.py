@@ -97,10 +97,11 @@ def preview_file(p: Path) -> tuple[str, str]:
                         first = (pt.stdout or "").strip().replace("\n", " ")
             if n_pages:
                 is_scan = len(first) < 55 or (has_img and len(first) < 220)
-                tag = "[SCAN/ẢNH -> inspect_images_batch]" if is_scan else "[TEXT -> read_pdf]"
-                snip = f"; trích: {first[:140]}" if first else ""
-                return "pdf", f"{n_pages} trang {tag}{snip}"
-            return "pdf", "PDF (dùng read_pdf hoặc inspect_images_batch)"
+                if is_scan:
+                    snip = f"; trích: {first[:140]}" if first else ""
+                    return "pdf", f"{n_pages} trang (PDF scan — dùng read_pdf){snip}"
+                return "pdf", f"{n_pages} trang; trích: {first[:160]}"
+            return "pdf", "PDF (dùng read_pdf)"
         if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"):
             try:
                 from PIL import Image

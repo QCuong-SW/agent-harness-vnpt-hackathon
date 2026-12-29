@@ -126,6 +126,20 @@ if out_dir.is_dir():
                                 info["error"] = f"Dòng {r_idx} chứa chuỗi lỗi 'None'/'NaN' chưa làm sạch"
                                 break
             elif ext == ".xlsx":
+                import zipfile
+                import xml.etree.ElementTree as _ET
+
+                def _xlsx_sheets(zp: Path) -> list[str]:
+                    with zipfile.ZipFile(zp, "r") as zf:
+                        if "xl/workbook.xml" not in zf.namelist():
+                            return []
+                        wroot = _ET.fromstring(zf.read("xl/workbook.xml"))
+                        return [
+                            el.attrib.get("name", "")
+                            for el in wroot.iter()
+                            if (el.tag == "sheet" or el.tag.endswith("}sheet")) and el.attrib.get("name")
+                        ]
+
                 try:
                     import openpyxl
                     wb = openpyxl.load_workbook(p, read_only=True)
@@ -134,7 +148,6 @@ if out_dir.is_dir():
                         info["error"] = "Workbook không có sheet"
                     wb.close()
                 except ImportError:
-                    import zipfile
                     if not zipfile.is_zipfile(p):
                         info["valid"] = False
                         info["error"] = "Tệp .xlsx không phải định dạng ZIP hợp lệ"
@@ -143,6 +156,20 @@ if out_dir.is_dir():
                             if "xl/workbook.xml" not in zf.namelist():
                                 info["valid"] = False
                                 info["error"] = "Tệp .xlsx thiếu xl/workbook.xml"
+
+                if info["valid"] and zipfile.is_zipfile(p):
+                    tpl = root / "files" / p.name
+                    if tpl.is_file() and zipfile.is_zipfile(tpl):
+                        tpl_sheets = _xlsx_sheets(tpl)
+                        if tpl_sheets:
+                            out_sheets = _xlsx_sheets(p)
+                            missing_sheets = [s for s in tpl_sheets if s not in out_sheets]
+                            if missing_sheets:
+                                info["valid"] = False
+                                info["error"] = (
+                                    f"Workbook đầu ra làm mất sheet gốc từ tệp mẫu /app/files/{p.name}: "
+                                    f"thiếu {missing_sheets} (phải giữ nguyên các sheet gốc của tệp mẫu)"
+                                )
         except Exception as e:
             info["valid"] = False
             info["error"] = f"{type(e).__name__}: {e}"

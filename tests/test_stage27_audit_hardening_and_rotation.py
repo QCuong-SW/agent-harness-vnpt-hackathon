@@ -196,30 +196,88 @@ def test_r06_tri_model_cli_checkpoint_rotation_keeps_gui_and_critical_on_pro() -
     assert (tier_err2, eff_err2) == (ModelTier.PRO, "medium")
 
 
-def test_r07_session_http_post_idempotency_ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v332_session_http_transparent_two_step_post_and_get_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[tuple[str, bytes | None]] = []
-    sess = SessionHTTP("http://mail.local:8080", ledger_path=tmp_path / "ledger.jsonl")
+    sess = SessionHTTP("http://shop.local:8080")
 
-    def _fake_request(method: str, path_or_url: str, *, data: bytes | None = None, extra_headers: Any = None) -> tuple[int, str]:
+    def _fake_request_bytes(
+        method: str,
+        path_or_url: str,
+        *,
+        data: bytes | None = None,
+        extra_headers: Any = None,
+    ) -> tuple[int, bytes]:
         sent.append((path_or_url, data))
-        return 200, '{"ok": true}'
+        if method == "GET":
+            return 200, b"%PDF-1.7\x00\xffbinary"
+        return 200, b'{"step": "confirm"}'
 
-    monkeypatch.setattr(sess, "request", _fake_request)
+    monkeypatch.setattr(sess, "request_bytes", _fake_request_bytes)
 
-    c1, b1 = sess.post_form("/mail/send", {"to": "a@b.vn", "body": "Xin chào"})
-    assert c1 == 200 and len(sent) == 1 and "ok" in b1
+    # Identical 2-step confirmation POSTs must NEVER be intercepted with fake duplicate_skipped!
+    c1, b1 = sess.post_form("/quan-ly/phieu-chi/duyet", {"ma": "PC-2100"})
+    c2, b2 = sess.post_form("/quan-ly/phieu-chi/duyet", {"ma": "PC-2100"})
+    assert c1 == 200 and c2 == 200
+    assert len(sent) == 2
+    assert "duplicate_skipped" not in b2 and "confirm" in b2
 
-    # Exact duplicate POST skipped cleanly without hitting network!
-    c2, b2 = sess.post_form("/mail/send", {"to": "a@b.vn", "body": "Xin chào"})
-    assert c2 == 200 and len(sent) == 1 and "duplicate_skipped" in b2
+    # Binary attachment downloads preserve raw bytes without UTF-8 replacement corruption
+    raw_pdf = sess.get_bytes("/erp/dinh-kem?ten=DN-5054.pdf")
+    assert raw_pdf == b"%PDF-1.7\x00\xffbinary"
 
-    # Distinct payload sends normally
-    c3, _ = sess.post_form("/mail/send", {"to": "c@d.vn", "body": "Xin chào"})
-    assert c3 == 200 and len(sent) == 2
 
-    # Explicit allow_duplicate=True overrides ledger
-    c4, _ = sess.post_form("/mail/send", {"to": "a@b.vn", "body": "Xin chào"}, allow_duplicate=True)
-    assert c4 == 200 and len(sent) == 3
+def test_v332_recon_steers_pdfs_to_read_pdf_and_verifier_checks_template_sheets(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+    import zipfile
+
+    from conflict_roi.recon import _RECON_SCRIPT
+    from conflict_roi.verifier import _VERIFY_SCRIPT
+
+    files_dir = tmp_path / "files"
+    out_dir = tmp_path / "output"
+    files_dir.mkdir()
+    out_dir.mkdir()
+
+    # Scanned/empty PDF preview must recommend read_pdf, NEVER inspect_images_batch
+    fake_pdf = files_dir / "scan.pdf"
+    fake_pdf.write_bytes(b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF")
+    patched_recon = _RECON_SCRIPT.replace('root = Path("/app")', f"root = Path({str(tmp_path)!r})").replace(
+        'hosts_file = Path("/etc/hosts")', f"hosts_file = Path({str(tmp_path / 'no_hosts')!r})"
+    )
+    proc_r = subprocess.run([sys.executable, "-c", patched_recon], capture_output=True, text=True, check=True)
+    recon_snap = json.loads(proc_r.stdout.strip().splitlines()[-1])
+    pdf_entry = next(f for f in recon_snap["files"] if f["path"].endswith("scan.pdf"))
+    assert pdf_entry["kind"] == "pdf"
+    assert "inspect_images_batch" not in pdf_entry["preview"]
+    assert "read_pdf" in pdf_entry["preview"]
+
+    # Verifier must flag dropped template worksheet when /app/files/<name>.xlsx -> /app/output/<name>.xlsx
+    def _write_min_xlsx(dest: Path, sheet_names: list[str]) -> None:
+        sheets_xml = "".join(
+            f'<sheet name="{nm}" sheetId="{i}" r:id="rId{i}"/>'
+            for i, nm in enumerate(sheet_names, start=1)
+        )
+        wb_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            f"<sheets>{sheets_xml}</sheets></workbook>"
+        )
+        with zipfile.ZipFile(dest, "w") as zf:
+            zf.writestr("xl/workbook.xml", wb_xml)
+
+    _write_min_xlsx(files_dir / "data.xlsx", ["Dữ liệu", "Kết quả"])
+    _write_min_xlsx(out_dir / "data.xlsx", ["Kết quả"])
+
+    patched_ver = _VERIFY_SCRIPT.replace('root = Path("/app")', f"root = Path({str(tmp_path)!r})").replace(
+        "import openpyxl", "raise ImportError('no openpyxl')"
+    )
+    proc = subprocess.run([sys.executable, "-c", patched_ver], capture_output=True, text=True, check=True)
+    snap = json.loads(proc.stdout.strip().splitlines()[-1])
+    out_entry = snap["outputs"][0]
+    assert out_entry["valid"] is False
+    assert "Dữ liệu" in out_entry["error"]
 
 
 @pytest.mark.asyncio
